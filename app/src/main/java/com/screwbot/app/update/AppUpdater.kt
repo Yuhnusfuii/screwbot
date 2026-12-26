@@ -1,5 +1,6 @@
 package com.screwbot.app.update
 
+import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -229,8 +230,9 @@ object AppUpdater {
      * Opens the system installer for [apkFile]. If "Install unknown apps" is not yet allowed for this app,
      * opens that settings page instead and returns false — call again after the user comes back.
      * (minSdk is 30, so the Android 8+ permission model always applies.)
+     * No FLAG_ACTIVITY_NEW_TASK for the installer: after a failed install it only brought the old result page back.
      */
-    fun installApk(context: Context, apkFile: File): Boolean {
+    fun installApk(context: Activity, apkFile: File): Boolean {
         if (!context.packageManager.canRequestPackageInstalls()) {
             val settings = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, "package:${context.packageName}".toUri())
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -244,7 +246,7 @@ object AppUpdater {
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
         val install = Intent(Intent.ACTION_VIEW)
             .setDataAndType(uri, APK_MIME)
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         context.startActivity(install)
         return true
     }
