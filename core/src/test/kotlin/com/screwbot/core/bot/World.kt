@@ -34,7 +34,7 @@ class World(private val xs: FloatArray, private val ys: FloatArray, private val 
     fun pose(k: Int): Pose? = bodies[k].let { if (it.alive) it.pose else null }
 
     /** Is a hole of plate [k] in line with hole [h] of the board? */
-    fun inLine(k: Int, h: Int) = bodies[k].pose.let { p -> through[k].any { hypot(p.x(xs[it], ys[it]) - xs[h], p.y(xs[it], ys[it]) - ys[h]) < 0.35f * r } }
+    fun inLine(k: Int, h: Int, off: Float = 0.35f) = bodies[k].pose.let { p -> through[k].any { hypot(p.x(xs[it], ys[it]) - xs[h], p.y(xs[it], ys[it]) - ys[h]) < off * r } }
 
     fun move(from: Int, to: Int) {
         occupied.remove(from); occupied.add(to); rest = 0

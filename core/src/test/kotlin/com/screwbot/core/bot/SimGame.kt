@@ -33,7 +33,7 @@ class Bar(val color: Int, val cx: Float, val cy: Float, val w: Float, val h: Flo
  * Only as good as what is known about the game: it can't replace a test on a phone.
  */
 class SimGame(
-    private val holes: List<FloatArray>, screws: List<Int>, private val bars: List<Bar>,
+    private val holes: List<FloatArray>, private val screws: List<Int>, private val bars: List<Bar>,
     private val out: Int = 576,
     /** Every n-th tap gets lost. */
     private val loseTap: Int = 0,
@@ -104,10 +104,18 @@ class SimGame(
         return true
     }
 
+    /** Almost the same level: holes a few pixels off and, for odd [seed]s, left and right swapped. */
+    fun variant(seed: Int, noise: Int): SimGame {
+        val rnd = kotlin.random.Random(seed); val swap = seed % 2 != 0
+        val h = holes.map { floatArrayOf((if (swap) 576f - it[0] else it[0]) + rnd.nextInt(-3, 4), it[1] + rnd.nextInt(-3, 4)) }
+        val b = if (!swap) bars else bars.map { b -> Bar(b.color, 576f - b.cx, b.cy, b.w, b.h, -b.angle, b.through, b.outline?.createTransformedArea(AffineTransform.getScaleInstance(-1.0, 1.0))) }
+        return SimGame(h, screws, b, out, loseTap, layers, noise)
+    }
+
     private fun visible(h: Int): Boolean = shapes.indices.none { p ->
         val pose = pose(p) ?: return@none false
         val x = pose.invX(level.xs[h], level.ys[h]); val y = pose.invY(level.xs[h], level.ys[h])
-        level.plates[p].field.at(x, y) > -0.7f * r && !world.inLine(p, h)
+        level.plates[p].field.at(x, y) > -0.85f * r && !world.inLine(p, h, 0.2f)
     }
 
     private fun pose(p: Int) = world.pose(p)
@@ -159,6 +167,7 @@ class SimGame(
     }
 
     companion object {
+
         // same order as BoardDetector.COLOR_NAMES; a smaller number is drawn further up, like red in the video
         private val COLORS = listOf(Color(236, 72, 73), Color(255, 138, 56), Color(250, 210, 40), Color(92, 200, 78), Color(40, 205, 215), Color(56, 134, 240), Color(154, 88, 228), Color(245, 100, 185))
 
@@ -228,6 +237,17 @@ class SimGame(
                 bar(1, 9, 13), bar(2, 3, 11, 7), bar(2, 4, 12, 9), bar(2, 6, 14, 10),
                 bar(3, 3, 6), bar(3, 11, 14), bar(5, 11, 6, 9),
             ), out, loseTap, noise = noise)
+        }
+
+        /** A tree of three discs with four bars each, from a video of version 1.2.0 getting stuck. */
+        fun tree(out: Int = 576, loseTap: Int = 0, noise: Int = 0): SimGame {
+            val h = listOf(146 to 772, 288 to 670, 146 to 841, 146 to 702, 146 to 632, 430 to 632, 430 to 702, 430 to 493, 288 to 600, 288 to 472, 146 to 493, 288 to 810, 430 to 841, 288 to 741, 430 to 772, 288 to 531, 241 to 391, 288 to 391, 335 to 391)
+                .map { floatArrayOf(it.first.toFloat(), it.second.toFloat()) }
+            fun bar(c: Int, a: Int, b: Int) = (h[b][0] - h[a][0]).let { dx -> (h[b][1] - h[a][1]).let { dy -> Bar(c, (h[a][0] + h[b][0]) / 2, (h[a][1] + h[b][1]) / 2, hypot(dx, dy) + 52, 46f, atan2(dy, dx), listOf(a, b)) } }
+            fun disc(a: Int, b: Int) = Bar(0, (h[a][0] + h[b][0]) / 2, (h[a][1] + h[b][1]) / 2, 0f, 0f, 0f, listOf(a, b), Area(Ellipse2D.Float(-62f, -62f, 124f, 124f)))
+            return SimGame(h, (0..15).toList(), listOf(disc(9, 15), disc(1, 8), disc(11, 13),
+                bar(1, 10, 15), bar(5, 15, 7), bar(1, 4, 1), bar(5, 1, 5), bar(6, 3, 8), bar(3, 8, 6), bar(6, 0, 1), bar(3, 1, 14), bar(6, 2, 13), bar(3, 13, 12), bar(1, 0, 11), bar(5, 11, 14),
+            ), out, loseTap, layers = listOf(0, 6, 3, 1, 5, 2, 4, 7), noise = noise)
         }
 
         /** Level 15, from a video of the bot playing it. */

@@ -6,7 +6,7 @@ import kotlin.math.abs
 import kotlin.math.sqrt
 
 /** A screw or an empty, completely visible hole of the board. */
-class Disc(val x: Float, val y: Float, val r: Float, val screw: Boolean)
+class Disc(val x: Float, val y: Float, val r: Float, val screw: Boolean, /** Something seems to show at its edge: better not used. */ val doubtful: Boolean = false)
 
 /** Inside of the board (cream area), in pixels of the working image. */
 data class Panel(val left: Int, val top: Int, val right: Int, val bottom: Int) {
@@ -15,7 +15,9 @@ data class Panel(val left: Int, val top: Int, val right: Int, val bottom: Int) {
 }
 
 /** Coordinates are pixels of the working image; multiply by [scale] to get screen pixels. */
-class DetectedBoard(val panel: Panel, val scale: Float, val r: Float, val discs: List<Disc>, val plates: List<Plate>) {
+class DetectedBoard(val panel: Panel, val scale: Float, val r: Float, val discs: List<Disc>, val plates: List<Plate>,
+    /** Pieces that are almost too small to be told from noise. They only confirm what other pictures show. */
+    val crumbs: List<Plate> = emptyList()) {
     val screws get() = discs.filter { it.screw }
     val empty get() = discs.filter { !it.screw }
 }
@@ -58,9 +60,18 @@ object BoardDetector {
         // holes are a little smaller than screw heads; a hole that is partly covered can't be used
         val rs = discs.filter { it.screw }.map { it.r }.sorted().let { it[it.size / 2] }
         // the hole in a plate is smaller than the one in the board behind it, but it is round when they are in line
-        val good = discs.filter { it.r > (if (it.screw) 0.8f else 0.74f) * rs || !it.screw && it.r > 0.55f * rs && isRound(img, it) }
-        val plates = if (withPlates) findPlates(img, panel, cls, good, discs, r) else emptyList()
-        return DetectedBoard(panel, scale, r, good, plates)
+        val good = discs.mapNotNull { d ->
+            if (d.screw) return@mapNotNull d.takeIf { it.r > 0.8f * rs }
+            if (d.r < 0.55f * rs || d.r < 0.74f * rs && !isRound(img, d)) return@mapNotNull null
+            val rim = rim(img, d, rs) ?: return@mapNotNull null
+            when {
+                rim.bite > MAX_BITE * rs -> null
+                rim.sliver > MAX_SLIVER -> Disc(d.x, d.y, d.r, false, true)
+                else -> d
+            }
+        }
+        val (plates, crumbs) = if (withPlates) findPlates(img, panel, cls, good, discs, r) else emptyList<Plate>() to emptyList()
+        return DetectedBoard(panel, scale, r, good, plates, crumbs)
     }
 
     // ------------------------------------------------------------------ pixels
@@ -188,6 +199,100 @@ object BoardDetector {
         return lo > 0.68f * hi && lo > 0.5f * d.r && area > 0.74f * hi * hi
     }
 
+    /**
+     * What is around a hole. [cream]: share of its edge that borders on the board; the rest borders on plates.
+     * [bite]: how far a plate reaches into the hole of the board, [sliver]: share of the edge where something else than
+     * the plate around the hole shows.
+     */
+    class Rim(val cream: Float, val bite: Float, val sliver: Float)
+
+    // The game doesn't take a screw if the hole is covered the slightest bit. In three videos, holes it took had
+    // bites up to 0.09 and slivers up to 0.04; holes it refused had bites from 0.16, or probably slivers from 0.1.
+    private const val MAX_BITE = 0.12f
+    private const val SHADE_OFF = 25f
+    private const val MAX_SLIVER = 0.07f
+
+    /** Darker and lighter (more than 1: mixed with white) versions of a color. */
+    private val SHADES = floatArrayOf(0.7f, 0.85f, 1f, 1.2f, 1.4f, 1.6f)
+    private const val RAYS = 48
+    private val RAY_X = FloatArray(RAYS) { Math.cos(it * 2 * Math.PI / RAYS).toFloat() }
+    private val RAY_Y = FloatArray(RAYS) { Math.sin(it * 2 * Math.PI / RAYS).toFloat() }
+
+    /** @param rs radius of the screws */
+    fun rim(img: PixelImage, d: Disc, rs: Float): Rim? {
+        var lr = 0f; var lg = 0f; var lb = 0f; var n = 0
+        val q = (0.4f * d.r).toInt()
+        for (dy in -q..q) for (dx in -q..q) {
+            val x = Math.round(d.x) + dx; val y = Math.round(d.y) + dy
+            if (x !in 0 until img.width || y !in 0 until img.height) return null
+            val c = img.pixels[y * img.width + x]; lr += c shr 16 and 0xFF; lg += c shr 8 and 0xFF; lb += c and 0xFF; n++
+        }
+        lr /= n; lg /= n; lb /= n
+        val ll = lr * lr + lg * lg + lb * lb
+        fun pixel(k: Int, t: Float): Int {
+            val x = Math.round(d.x + t * RAY_X[k]).coerceIn(0, img.width - 1); val y = Math.round(d.y + t * RAY_Y[k]).coerceIn(0, img.height - 1)
+            return img.pixels[y * img.width + x]
+        }
+        // the hole goes from light to dark, but it is always the same tint
+        fun hole(c: Int): Boolean {
+            val r = (c shr 16 and 0xFF).toFloat(); val g = (c shr 8 and 0xFF).toFloat(); val b = (c and 0xFF).toFloat()
+            val k = (r * lr + g * lg + b * lb) / ll
+            return k in 0.5f..1.13f && abs(r - k * lr) + abs(g - k * lg) + abs(b - k * lb) < 50f
+        }
+        val edge = FloatArray(RAYS); val side = IntArray(RAYS)
+        val votes = IntArray(FIRST_COLOR + COLORS)
+        for (k in 0 until RAYS) {
+            var t = 0.4f * d.r
+            while (t < 1.7f * d.r && hole(pixel(k, t))) t += 0.25f
+            edge[k] = t
+            votes.fill(0)
+            for (u in 0..2) votes[classify(pixel(k, t + 0.16f * rs + u))]++
+            val c = votes.indices.maxByOrNull { votes[it] }!!
+            side[k] = if (c >= FIRST_COLOR && c != FIRST_COLOR + 8) c else CREAM
+        }
+        val creams = side.count { it == CREAM }
+        // where the edge borders on the board it is the real one: that tells where the middle is
+        var bite = 0f
+        val big = 0.87f * rs
+        if (creams in 4 until RAYS) {
+            var cx = 0f; var cy = 0f
+            for (round in 0 until 30) {
+                var sx = 0f; var sy = 0f; var m = 0
+                for (k in 0 until RAYS) if (side[k] == CREAM) {
+                    val x = edge[k] * RAY_X[k] - cx; val y = edge[k] * RAY_Y[k] - cy; val l = maxOf(near(x, y), 0.1f)
+                    sx += x / l * (l - big); sy += y / l * (l - big); m++
+                }
+                cx += 1.5f * sx / m; cy += 1.5f * sy / m
+            }
+            for (k in 0 until RAYS) if (side[k] != CREAM) bite = maxOf(bite, big - near(edge[k] * RAY_X[k] - cx, edge[k] * RAY_Y[k] - cy))
+        }
+        // colors at the edge have to be a mixture of the hole's and the plate's, which may be shaded there
+        var sliver = 0
+        val plain = side.distinct().filter { it != CREAM }.associateWith { s ->
+            val seen = (0 until RAYS).filter { side[it] == s }.flatMap { k -> listOf(0.2f, 0.32f, 0.45f).map { pixel(k, edge[k] + it * rs + 1) } }.filter { classify(it) == s }
+            fun middle(shift: Int) = if (seen.isEmpty()) 0 else seen.map { it shr shift and 0xFF }.sorted()[seen.size / 2]
+            (middle(16) shl 16) or (middle(8) shl 8) or middle(0)
+        }
+        for (k in 0 until RAYS) if (side[k] != CREAM) {
+            val c = plain[side[k]]!!
+            var worst = 0f
+            for (u in 0..2) {
+                val e = pixel(k, edge[k] + u)
+                val r = (e shr 16 and 0xFF) - lr; val g = (e shr 8 and 0xFF) - lg; val b = (e and 0xFF) - lb
+                var off = 1e9f
+                for (shade in SHADES) {
+                    val white = if (shade > 1f) 255 * (shade - 1f) else 0f; val part = if (shade > 1f) 2f - shade else shade
+                    val pr = (c shr 16 and 0xFF) * part + white - lr; val pg = (c shr 8 and 0xFF) * part + white - lg; val pb = (c and 0xFF) * part + white - lb
+                    val f = ((r * pr + g * pg + b * pb) / maxOf(pr * pr + pg * pg + pb * pb, 1f)).coerceIn(0f, 1f)
+                    off = minOf(off, near(near(r - f * pr, g - f * pg), b - f * pb))
+                }
+                worst = maxOf(worst, off)
+            }
+            if (worst > SHADE_OFF) sliver++
+        }
+        return Rim(creams / RAYS.toFloat(), bite, sliver / RAYS.toFloat())
+    }
+
     private fun ringShare(on: BooleanArray, w: Int, h: Int, cx: Float, cy: Float, r: Float): Float {
         var n = 0
         for (k in 0 until 24) {
@@ -233,7 +338,7 @@ object BoardDetector {
 
     private const val CELL = 2
 
-    private fun findPlates(img: PixelImage, panel: Panel, cls: ByteArray, discs: List<Disc>, all: List<Disc>, r: Float): List<Plate> {
+    private fun findPlates(img: PixelImage, panel: Panel, cls: ByteArray, discs: List<Disc>, all: List<Disc>, r: Float): Pair<List<Plate>, List<Plate>> {
         val pw = panel.width; val ph = panel.height
         val w = pw / CELL; val h = ph / CELL
         val rc = r / CELL
@@ -278,7 +383,7 @@ object BoardDetector {
         filled.forEachIndexed { k, p -> for (i in p.cells) if (owner[i] != k) { taken[i] = true; label[i] = FIRST_COLOR + p.color } }
         pieces = filled.mapIndexed { k, p ->
             Piece(p.color, p.cells.filter { !taken[it] || owner[it] != k }.toIntArray())
-        }.filter { it.cells.size > 1.2f * rc * rc }
+        }.filter { it.cells.size > 0.9f * rc * rc }
 
         // the frame of the board shows in the corners of the panel's bounding box
         pieces = pieces.filterNot { p ->
@@ -310,7 +415,7 @@ object BoardDetector {
         val over = Array(COLORS) { IntArray(COLORS) }
         groups.forEachIndexed { k, g -> for (i in hulls[k]) { val c = label[i] - FIRST_COLOR; if (c >= 0 && c != g.color) over[c][g.color]++ } }
 
-        return groups.mapIndexed { k, g ->
+        val plates = groups.mapIndexed { k, g ->
             val color = g.color
             val cells = g.cells + hulls[k].filter { val c = label[it] - FIRST_COLOR; c >= 0 && c != color && over[c][color] > over[color][c] } +
                 hiddenEnds(g, hulls[k], label, over, discs.filter { it.screw }.map { floatArrayOf((it.x - panel.left) / CELL, (it.y - panel.top) / CELL) }, w, h, rc)
@@ -320,8 +425,10 @@ object BoardDetector {
             val bits = BooleanArray(mw * mh)
             for (i in cells) bits[(i / w - j0) * mw + i % w - i0] = true
             val mask = Mask((panel.left + i0 * CELL).toFloat(), (panel.top + j0 * CELL).toFloat(), CELL.toFloat(), mw, mh, bits)
-            Plate(color, mask, discs.filter { mask.contains(it.x, it.y) }.map { floatArrayOf(it.x, it.y) })
+            Plate(color, mask, discs.filter { !it.doubtful && mask.contains(it.x, it.y) }.map { floatArrayOf(it.x, it.y) })
         }
+        val (whole, crumbs) = plates.indices.partition { groups[it].cells.size > 1.2f * rc * rc }
+        return whole.map { plates[it] } to crumbs.map { plates[it] }
     }
 
     /**
@@ -380,7 +487,7 @@ object BoardDetector {
         flood(seed, 2) // small visible corners and other shades
         grow()
         // thin strips between two plates
-        flood(BooleanArray(w * h) { label[it] >= FIRST_COLOR && !covered[it] && difference(rgb[it], plain[label[it] - FIRST_COLOR]) < 75 }, (1.2f * rc * rc).toInt())
+        flood(BooleanArray(w * h) { label[it] >= FIRST_COLOR && !covered[it] && difference(rgb[it], plain[label[it] - FIRST_COLOR]) < 75 }, (0.9f * rc * rc).toInt())
         return out.filter { it.isNotEmpty() }.map { Piece(label[it[0]] - FIRST_COLOR, it.toIntArray()) }
     }
 

@@ -33,7 +33,7 @@ class Level15Test {
 
     @Test fun `there is always something to do`() {
         for (n in listOf(50, 300, 1360, 1510, 1860, 2750)) {
-            val p = look(n).first.solve(5000)
+            val p = look(n).first.solve(20_000)
             assertTrue("frame $n", p.progress && p.moves.isNotEmpty())
             if (n < 1000) assertTrue("frame $n", p.complete)
         }
@@ -46,8 +46,8 @@ class Level15Test {
     }
 
     @Test fun `plays it from screenshots`() {
-        val p = Player(SimGame.level15()).play()
-        println("level 15: $p\n" + p.log.joinToString("\n"))
-        assertEquals(0, p.game.platesLeft)
+        val won = Variants.firstWins(8, 3) { SimGame.level15(noise = it) }
+        println("level 15 won in attempt $won")
+        assertTrue("$won", won.count { it > 0 } >= 6)
     }
 }

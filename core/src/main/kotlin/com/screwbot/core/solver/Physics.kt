@@ -33,6 +33,9 @@ class Physics(private val level: Level) {
 
     val start: State
 
+    /** The plates where they were seen, maybe in the middle of a swing. */
+    private val asSeen: State
+
     init {
         val n = level.plates.size
         val pins = LongArray(n)
@@ -48,6 +51,7 @@ class Physics(private val level: Level) {
             }
         }
         unresolved = unknown
+        asSeen = State(level.occupied, poses.copyOf(), pins)
         val s = State(level.occupied, poses, pins)
         settle(s.poses, pins, level.occupied)
         start = s
@@ -85,9 +89,9 @@ class Physics(private val level: Level) {
 
     /** Can a screw go into hole [h] as far as plate [p] is concerned? */
     private fun lets(p: Int, pose: Pose, h: Int): Boolean {
-        if (!touches(p, pose, h, 0.75f)) return true
         val x = pose.invX(level.xs[h], level.ys[h]); val y = pose.invY(level.xs[h], level.ys[h])
-        return level.plates[p].holes.any { Level.hypot(it[0] - x, it[1] - y) < 0.3f * r }
+        if (level.plates[p].field.at(x, y) <= -HOLE * r) return true
+        return level.plates[p].holes.any { Level.hypot(it[0] - x, it[1] - y) < 0.2f * r }
     }
 
     /** Works out once which holes plate [p] covers in [pose]. */
@@ -179,6 +183,9 @@ class Physics(private val level: Level) {
         for (i in o.indices step 2) best = maxOf(best, Level.hypot(o[i] - x, o[i + 1] - y))
         return best
     }
+
+    /** Result of [m] if it is made right now, while a swinging plate leaves the hole free: the screw stops the plate. */
+    fun snap(m: Move): State? = apply(asSeen, m)
 
     /** Result of [m], or null if it can't work (or only by luck). [m].to must be in [open]. */
     fun apply(s: State, m: Move): State? {
@@ -304,7 +311,7 @@ class Physics(private val level: Level) {
     private fun screwDepth(p: Int, a: Pose, h: Int, out: Push): Float {
         val f = level.plates[p].field
         val x = a.invX(level.xs[h], level.ys[h]); val y = a.invY(level.xs[h], level.ys[h])
-        val depth = f.at(x, y) + 0.8f * r
+        val depth = f.at(x, y) + CONTACT * r
         if (depth > 0f) {
             // away from the screw = towards smaller values of the field, seen from the plate
             val gx = f.at(x + 1.5f, y) - f.at(x - 1.5f, y); val gy = f.at(x, y + 1.5f) - f.at(x, y - 1.5f)
@@ -367,7 +374,10 @@ class Physics(private val level: Level) {
                 Level.hypot(b.x(o.comX, o.comY) - px, b.y(o.comX, o.comY) - py) < reach + o.radius && !overlap(p, from, q, b)
         }.toIntArray()
         val sign = if (toGo > 0) 1f else -1f
-        fun blocked(pose: Pose) = screws.any { touches(p, pose, it, 0.7f) } || others.any { overlap(p, pose, it, poses[it]!!) }
+        fun depth(pose: Pose, h: Int) = plate.field.at(pose.invX(level.xs[h], level.ys[h]), pose.invY(level.xs[h], level.ys[h]))
+        // a screw that is closer from the beginning only stops it when it gets even closer
+        val limits = FloatArray(screws.size) { maxOf((0.1f - CONTACT) * r, depth(from, screws[it]) + 0.15f * r) }
+        fun blocked(pose: Pose) = screws.indices.any { depth(pose, screws[it]) > limits[it] } || others.any { overlap(p, pose, it, poses[it]!!) }
         // coarse steps first (nothing is thin enough to be jumped over), then the exact place
         var free = 0
         val steps = (abs(toGo) / STEP).toInt()
@@ -398,6 +408,10 @@ class Physics(private val level: Level) {
     }
 
     companion object {
+        /** Radius of a hole of the board, in screw radii: a plate that reaches into it closes it. */
+        const val HOLE = 0.87f
+        /** Distance from the edge of a plate (as detected) at which a screw stops it, in screw radii. */
+        private const val CONTACT = 0.8f
         private const val STEP = 0.035f // 2 degrees
         private const val MAX_STEPS = 600
         fun bit(i: Int) = 1L shl i

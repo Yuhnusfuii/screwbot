@@ -15,6 +15,7 @@ object Training {
             levels.add("13.$k" to { noise -> SimGame.level13(if (k % 2 == 0) 540 else 576, noise = noise + 1000 * k) })
             levels.add("15.$k" to { noise -> SimGame.level15(if (k % 2 == 0) 540 else 576, noise = noise + 1000 * k) })
         }
+        for (k in 1..(if (a.size > 6) 0 else 2)) levels.add("tree.$k" to { noise -> SimGame.tree(if (k == 1) 540 else 720, noise = noise + 1000 * k) })
         // a seventh argument: only these seeds, each with several noises
         if (a.size > 6) for (s in a[6].split(',')) for (k in 1..3) levels.add("h$s.$k" to { noise -> SimGame.random(s.toInt(), true, noise + 1000 * s.toInt() + 100_000 * k) })
         else for (s in a[0].toInt()..a[1].toInt()) levels.add("h$s" to { noise -> SimGame.random(s, true, noise + 1000 * s) })

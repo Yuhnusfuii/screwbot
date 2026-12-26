@@ -35,6 +35,8 @@ class Planner(
         val progress: Boolean,
         val explored: Int,
         val timeMs: Long,
+        /** The first move needs a hole that is only free while a plate swings. */
+        val snap: Boolean = false,
     )
 
     private class Node(val s: Physics.State, val g: Float, val f: Float, val held: Int, val plates: Int, val parent: Node?, val move: Move?, val order: Int, val trap: Float = 0f)
@@ -52,6 +54,12 @@ class Planner(
     private fun todo(s: Physics.State) = java.lang.Long.bitCount(held(s)) + goalPlates.count { physics.isCaught(s, it) }
 
     fun solve(budgetMs: Long = 600, now: () -> Long = { System.nanoTime() / 1_000_000 }): Plan {
+        val p = search(budgetMs, false, now)
+        // holes that are only free for a moment are for when nothing else helps
+        return if (p.progress || snapHoles == 0L) p else search(budgetMs, true, now).takeIf { it.progress } ?: p
+    }
+
+    private fun search(budgetMs: Long, swing: Boolean, now: () -> Long): Plan {
         val t0 = now()
         var count = 0
         var polled = 0
@@ -71,9 +79,11 @@ class Planner(
                 if (room > otherRoom) { otherRoom = room; other = n }
             }
             if (++polled and 15 == 0 && now() - t0 > budgetMs) break
-            for (m in moves(n.s)) {
+            val snaps = if (swing && n.parent == null) snaps() else emptyList()
+            for (m in moves(n.s) + snaps) {
                 if (m in banned) continue
-                val s = physics.apply(n.s, m) ?: continue
+                val snap = swing && n.parent == null && snapHoles and bit(m.to) != 0L
+                val s = (if (snap) physics.snap(m) else physics.apply(n.s, m)) ?: continue
                 if (!seen.add(key(s))) continue
                 count++
                 val plates = goalPlates.count { s.poses[it] != null }
@@ -81,6 +91,7 @@ class Planner(
                 var g = n.g + 1f + cost(n.s, m) + (advice?.cost(n.s.occupied, m) ?: 0f)
                 if (s.occupied in visited) g += 4f
                 if (physics.risky(n.s, s)) g += CATCH
+                if (snap) g += SNAP
                 if (n.parent == null && visible and bit(m.to) == 0L) g += 1.5f
                 // hidden plates may get in the way of holes, so don't use up all of them
                 var trap = 0f
@@ -97,7 +108,7 @@ class Planner(
         val moves = ArrayList<Move>(); val states = ArrayList<Physics.State>()
         var n: Node? = if (best === root) other ?: root else best
         while (n != null) { states.add(0, n.s); n.move?.let { moves.add(0, it) }; n = n.parent }
-        return Plan(moves, states, best.held == 0 && best.plates == 0, best !== root, count, now() - t0)
+        return Plan(moves, states, best.held == 0 && best.plates == 0, best !== root, count, now() - t0, moves.firstOrNull()?.let { swing && snapHoles and bit(it.to) != 0L } ?: false)
     }
 
     private fun better(a: Node, b: Node): Boolean {
@@ -140,6 +151,14 @@ class Planner(
         return out
     }
 
+    /** Holes that are free at this moment, but won't be when the plates have come to rest. */
+    private val snapHoles = if (visible == -1L) 0L else visible and (physics.open(physics.start) or level.occupied or level.closed).inv()
+
+    private fun snaps(): List<Move> {
+        val held = held(physics.start)
+        return bits(snapHoles).flatMap { to -> bits(level.occupied).filter { held and bit(it) != 0L || supports(physics.start, it) }.map { Move(it, to) } }
+    }
+
     /** A screw that holds nothing is only worth moving if a loose plate may lie on it. */
     private fun supports(s: Physics.State, h: Int) = goalPlates.any { physics.isLoose(s, it) && physics.sweeps(s, it, h) }
 
@@ -166,5 +185,7 @@ class Planner(
         /** A falling plate may get caught. */
         private const val CATCH = 0.4f
         private const val LOOSE = 0.15f
+        /** The hole may be covered again when the screw arrives. */
+        private const val SNAP = 1.5f
     }
 }

@@ -18,12 +18,14 @@ export JAVA_HOME="C:\Program Files\Android\openjdk\jdk-21.0.8"
 | Path | Role |
 |---|---|
 | `core/` (plain JVM, no Android) | `vision/BoardDetector` screenshot → screws, holes, plates; `vision/LevelBuilder` remembers holes of a level; `solver/Physics` what plates do; `solver/Planner` search; `bot/BotEngine` main loop; `bot/Memory` what was learned per level |
-| `core/src/test` | `SimGame` = drawn game with a virtual clock, `World` = its physics (momentum, jams; on purpose not the solver's); `RandomLevels`; `Sweep` / `Trace` / `Training` (mains, not tests) compare settings / draw a game step by step / play levels again and again (does it learn?); `resources/frames`: `f*` level 13 played by hand, `g*` level 15 played by the bot |
+| `core/src/test` | `SimGame` = drawn game with a virtual clock, `World` = its physics (momentum, jams; on purpose not the solver's); `RandomLevels`; `Sweep` / `Trace` / `Training` (mains, not tests) compare settings / draw a game step by step / play levels again and again (does it learn?); `resources/frames`: `f*` level 13 played by hand, `g*` level 15 played by the bot, `t*` a tree of discs where 1.2.0 got stuck (`SimGame.tree`). One game says little: compare versions on `SimGame.variant`s that were not used for choosing settings |
 | `app/` | `service/` (accessibility, overlay), `MainActivity`, `Experience` (keeps the memory in `filesDir/memory.txt`), `update/AppUpdater`, `Images` (debug drawing, reports) |
 
-## Game rules (from videos of levels 13 and 15, everything else is an assumption)
+## Game rules (from three videos, everything else is an assumption)
 
-- Tap a screw (it lifts), then an empty hole (flies ~170 ms). A hole works only if it is completely visible.
+- Tap a screw (it lifts), then an empty hole (flies ~170 ms). A hole works only if it is completely visible:
+  accepted ones were covered by up to 0.09 screw radii, refused ones from 0.16 on (`BoardDetector.rim`).
+- While a plate swings past a hole, a screw can be put in at the right moment (told by the user).
 - Color = layer. Plate with 2+ screws is fixed, 1 = swings, 0 = falls. Plates are stopped by plates of the same color and by
   screws that don't go through them; other colors pass.
 - A falling plate can get caught on screws or plates of its color and stay there.
@@ -39,8 +41,12 @@ export JAVA_HOME="C:\Program Files\Android\openjdk\jdk-21.0.8"
   extended below other plates to the last screw on their axis (`hiddenEnds`). Without this the bot runs into dead ends.
 - **What is seen beats what is calculated**: a plate that lies still although it should swing or fall is held by screws
   hidden below other plates (`LevelBuilder.hiddenPins`) or lies on something (`Level.still`).
+- Screws below big discs can be 6-7 radii from the visible part of their plate (`HIDDEN`); without them the bot expects holes
+  to become free that never do. Pieces almost too small to see (`crumbs`) only confirm that a plate lies still.
+- **Holes free only in the swing** (`Planner.snaps`) are the last resort, when no other move makes progress.
 - Where loose plates end up is a guess: the planner must keep a hole that is free for sure (`Physics.certain`).
-- **Learning** (`Memory`): a board is the bit mask of its screws. After a game, its moves are praised or blamed (most of all the
+- **Learning** (`Memory`): a board is the bit mask of its screws plus the number of plates left (screws never leave, so the
+  same mask comes back when plates have gone: cutting that out as a detour broke the proven way). After a game, its moves are praised or blamed (most of all the
   last ones before a dead end); the planner pays for blamed moves, and a way that has won is repeated without planning
   (`BotEngine.follow`), in the same rhythm (`Edge.gap`: plates still swing; without it wins are not repeatable). Levels are recognized by size, colors and screws. Holes must keep their numbers, so what is learned
   goes with the hole list of the level. Check changes with `Training`: later attempts must be won more often than the first.

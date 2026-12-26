@@ -3,6 +3,7 @@ package com.screwbot.core.bot
 import com.screwbot.core.solver.Move
 import com.screwbot.core.solver.Physics.Companion.bit
 import com.screwbot.core.solver.Planner
+import java.util.TreeSet
 
 /**
  * What the bot has learned from playing: for every level, which moves led to a win and which into a dead end, and where
@@ -27,7 +28,8 @@ class Memory(private val store: Store? = null) {
 
         /** A move on a certain board. */
         class Edge(var won: Float = 0f, var lost: Float = 0f, /** The next move was tapped without looking in between. */ var joined: Boolean = false,
-            /** Time since the move before when it was won, in ms: plates that swing need the same rhythm. */ var gap: Int = 0) {
+            /** Time since the move before when it was won, in ms: plates that swing need the same rhythm. */ var gap: Int = 0,
+            /** Plates that were left when it was won. */ val left: MutableSet<Int> = TreeSet()) {
             val score get() = (won + 0.5f) / (won + lost + 1f)
         }
 
@@ -57,9 +59,14 @@ class Memory(private val store: Store? = null) {
         /** The game didn't accept [m]. */
         fun refused(board: Long, m: Move) { edge(board, m).lost += 0.5f }
 
-        /** The move that has proved itself on this board, if there is one. It must not lead back to the boards [seen] in this game. */
-        fun known(board: Long, seen: Set<Long>): Pair<Move, Edge>? =
-            edges[board]?.entries?.filter { it.value.won > 0f && it.value.score >= TRUST && Step(board, it.key, false).after !in seen }?.maxByOrNull { it.value.score }?.let { it.key to it.value }
+        /**
+         * The move that has proved itself on this board, if there is one. Screws never leave the board, so they can be at
+         * the same places again when fewer plates are left: what counts is the move made with about [left] plates.
+         * It must not lead back to a board [seen] in this game (with the plates left then) unless a plate has gone since.
+         */
+        fun known(board: Long, left: Int, seen: Map<Long, Int>): Pair<Move, Edge>? =
+            edges[board]?.entries?.filter { it.value.won > 0f && it.value.score >= TRUST && (seen[Step(board, it.key, false).after] ?: Int.MAX_VALUE) > left }
+                ?.minWithOrNull(compareBy({ e -> e.value.left.minOfOrNull { Math.abs(it - left) } ?: UNKNOWN }, { -it.value.score }))?.let { it.key to it.value }
 
         /** The end of a game. Moves made shortly before a dead end are the most likely reason for it. */
         fun learn(steps: List<Step>, win: Boolean) {
@@ -68,15 +75,15 @@ class Memory(private val store: Store? = null) {
             val way = withoutDetours(steps)
             for ((k, s) in way.withIndex()) {
                 val e = edge(s.board, s.move)
-                if (win) { e.won += 1f; e.joined = s.joined && k + 1 < way.size && way[k + 1].board == s.after; e.gap = if (e.won > 1f) minOf(e.gap, s.gap) else s.gap } else e.lost += Math.pow(DECAY, (way.size - 1 - k).toDouble()).toFloat()
+                if (win) { e.won += 1f; e.left.add(s.left); e.joined = s.joined && k + 1 < way.size && way[k + 1].board == s.after; e.gap = if (e.won > 1f) minOf(e.gap, s.gap) else s.gap } else e.lost += Math.pow(DECAY, (way.size - 1 - k).toDouble()).toFloat()
             }
         }
 
-        /** Moving screws to and fro until a board is reached again contributed nothing. */
+        /** Moving screws to and fro until a board is reached again contributed nothing, unless a plate has gone meanwhile. */
         private fun withoutDetours(steps: List<Step>): List<Step> {
             val out = ArrayList<Step>()
             for (s in steps) {
-                val again = out.indexOfFirst { it.board == s.board }
+                val again = out.indexOfFirst { it.board == s.board && it.left <= s.left }
                 while (again >= 0 && out.size > again) out.removeAt(out.size - 1)
                 out.add(s)
             }
@@ -84,7 +91,8 @@ class Memory(private val store: Store? = null) {
         }
     }
 
-    class Step(val board: Long, val move: Move, val joined: Boolean, val gap: Int = 0) { val after get() = (board and bit(move.from).inv()) or bit(move.to) }
+    /** [left]: number of plates before the move. */
+    class Step(val board: Long, val move: Move, val joined: Boolean, val gap: Int = 0, val left: Int = 0) { val after get() = (board and bit(move.from).inv()) or bit(move.to) }
 
     private val levels = ArrayList<Level>()
     val size @Synchronized get() = levels.count { it.games > 0 }
@@ -112,7 +120,7 @@ class Memory(private val store: Store? = null) {
             if (l.games == 0) continue
             append("level ${l.width} ${l.height} ${l.start} ${l.games} ${l.wins} ${l.colors.joinToString(",").ifEmpty { "-" }}\n")
             append("holes ${l.xs.indices.joinToString(" ") { "${l.xs[it]},${l.ys[it]}" }}\n")
-            for ((b, m) in l.edges) for ((k, e) in m) append("move $b ${k.from} ${k.to} ${e.won} ${e.lost} ${if (e.joined) 1 else 0} ${e.gap}\n")
+            for ((b, m) in l.edges) for ((k, e) in m) append("move $b ${k.from} ${k.to} ${e.won} ${e.lost} ${if (e.joined) 1 else 0} ${e.gap} ${e.left.joinToString(",").ifEmpty { "-" }}\n")
             for ((b, c) in l.shut) if (c.any { it > 0 }) append("shut $b ${c.indices.filter { c[it] > 0 }.joinToString(" ") { "$it:${c[it]}" }}\n")
         }
     }
@@ -126,7 +134,8 @@ class Memory(private val store: Store? = null) {
             when (f[0]) {
                 "level" -> levels.add(Level(f[1].toInt(), f[2].toInt(), f[3].toLong(), if (f[6] == "-") emptySet() else f[6].split(',').map { it.toInt() }.toSet()).also { it.games = f[4].toInt(); it.wins = f[5].toInt() })
                 "holes" -> for (h in f.drop(1)) { val (x, y) = h.split(','); l!!.xs.add(x.toFloat()); l.ys.add(y.toFloat()) }
-                "move" -> l!!.edges.getOrPut(f[1].toLong()) { HashMap() }[Move(f[2].toInt(), f[3].toInt())] = Level.Edge(f[4].toFloat(), f[5].toFloat(), f[6] == "1", f[7].toInt())
+                "move" -> l!!.edges.getOrPut(f[1].toLong()) { HashMap() }[Move(f[2].toInt(), f[3].toInt())] = Level.Edge(f[4].toFloat(), f[5].toFloat(), f[6] == "1", f[7].toInt(),
+                    f.getOrNull(8)?.takeIf { it != "-" }?.split(',')?.mapTo(TreeSet()) { it.toInt() } ?: TreeSet())
                 "shut" -> { val c = IntArray(64); for (h in f.drop(2)) { val (i, n) = h.split(':'); c[i.toInt()] = n.toInt() }; l!!.shut[f[1].toLong()] = c }
             }
         }
@@ -141,5 +150,7 @@ class Memory(private val store: Store? = null) {
         private const val TRUST = 0.7f
         /** Share of the blame that the move before gets. */
         private const val DECAY = 0.8
+        /** Ways learned before version 1.3 don't tell how many plates were left: anything else is better. */
+        private const val UNKNOWN = 1000
     }
 }

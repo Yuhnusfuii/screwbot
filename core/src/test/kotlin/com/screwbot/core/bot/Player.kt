@@ -25,17 +25,6 @@ class Player(var game: SimGame, private val limitMs: Long = 60_000) : BotEngine.
     override suspend fun afterTaps() = Unit
 
     fun play(): Player { runBlocking { try { BotEngine(this@Player, this@Player) { game }.auto() } catch (_: Over) { } }; return this }
-    /** Like a user who restarts the level when the bot is stuck; returns the number of the attempt that won, or 0. */
-    fun playAgain(attempts: Int, level: () -> SimGame): Int {
-        val bot = BotEngine(this, this) { game }
-        for (n in 1..attempts) {
-            game = level()
-            log.add("--- attempt $n")
-            runBlocking { try { bot.auto() } catch (_: Over) { } }
-            if (game.platesLeft == 0) return n
-        }
-        return 0
-    }
 
     /** Plays the same level [attempts] times with one bot, every time a little different; true = won. */
     fun train(attempts: Int, level: (noise: Int) -> SimGame, untilWon: Boolean = false, bot: BotEngine = BotEngine(this, this) { game }): List<Boolean> = (1..attempts).map { n ->

@@ -44,7 +44,7 @@ class LevelBuilder {
         val first = xs.isEmpty()
         if (panel == null) panel = d.panel
         val unknown = ArrayList<Disc>()
-        var screws = 0L; var open = 0L
+        var screws = 0L; var open = 0L; var maybe = 0L
         for (disc in d.discs) {
             var i = find(disc, d.r)
             if (i < 0) {
@@ -53,13 +53,14 @@ class LevelBuilder {
                 if (!first && candidates.none { Level.hypot(it.x - disc.x, it.y - disc.y) < 0.2f * d.r }) { unknown.add(disc); continue }
                 i = xs.size; xs.add(disc.x); ys.add(disc.y)
             }
-            if (disc.screw) screws = screws or (1L shl i) else open = open or (1L shl i)
+            if (disc.screw) screws = screws or (1L shl i) else if (disc.doubtful) maybe = maybe or (1L shl i) else open = open or (1L shl i)
         }
         candidates = unknown
-        return Seen(screws, open)
+        return Seen(screws, open, maybe)
     }
 
-    class Seen(val screws: Long, val open: Long)
+    /** [maybe]: holes that are probably covered a little. */
+    class Seen(val screws: Long, val open: Long, val maybe: Long = 0L)
 
     /** A hole of a plate below other plates, found by [hiddenPins]. The other values tell the plate. */
     private class Hidden(val color: Int, val x: Float, val y: Float, val cells: Int, val hole: Int)
@@ -83,7 +84,7 @@ class LevelBuilder {
         }
         val plates = d.plates.toMutableList()
         var still = 0L
-        if (before != null) d.plates.forEachIndexed { k, p -> if (isStill(p, before, d.r)) still = still or (1L shl k) }
+        if (before != null) d.plates.forEachIndexed { k, p -> if (isStill(p, before, d)) still = still or (1L shl k) }
         fun result(still: Long) = Level(xs.toFloatArray(), ys.toFloatArray(), d.r, seen.screws, plates, closed, still)
         for ((k, p) in d.plates.withIndex()) for (e in hidden) if (e.isPart(p, d.r)) extend(plates, k, e.hole, d)
         if (before != null) hiddenPins(d, seen, still, plates) { result(0L) }
@@ -104,7 +105,7 @@ class LevelBuilder {
             for (k in plates.indices) {
                 val moves = ph.unresolved and Physics.bit(k) != 0L || ph.start.poses[k].let { it == null || Math.abs(it.a) > 0.15f }
                 if (still and Physics.bit(k) == 0L || !moves) continue
-                val near = Physics.bits(seen.screws).filter { ph.start.pins[k] and Physics.bit(it) == 0L }.map { it to gap(plates, k, it, d) }.filter { it.second < 5 * d.r }.sortedBy { it.second }
+                val near = Physics.bits(seen.screws).filter { ph.start.pins[k] and Physics.bit(it) == 0L }.map { it to gap(plates, k, it, d) }.filter { it.second < HIDDEN * d.r }.sortedBy { it.second }
                 for ((n, c) in near.withIndex()) {
                     // all that are right at its edge, otherwise the nearest one
                     if (n > 0 && c.second > 1.5f * d.r) break
@@ -116,8 +117,25 @@ class LevelBuilder {
         }
     }
 
-    private fun isStill(p: Plate, before: DetectedBoard, r: Float) =
-        before.plates.any { it.color == p.color && Level.hypot(it.comX - p.comX, it.comY - p.comY) < 0.12f * r && Math.abs(it.cells - p.cells) < 0.05f * p.cells + 6 }
+    private fun isStill(p: Plate, before: DetectedBoard, d: DetectedBoard) = (before.plates + before.crumbs).any {
+        it.color == p.color && (Level.hypot(it.comX - p.comX, it.comY - p.comY) < 0.12f * d.r && Math.abs(it.cells - p.cells) < 0.05f * p.cells + 6 ||
+            // how far it goes on below other plates is a guess that differs from picture to picture
+            more(p, it, before) + more(it, p, d) < tolerance(p.cells, it.cells, d.r) && more(p, it, null) < 0.7f * p.cells)
+    }
+
+    /** Cells that may differ although a plate lies still. Of a strip seen between two others, only the middle is always found. */
+    private fun tolerance(a: Int, b: Int, r: Float) = if (maxOf(a, b) < 0.6f * r * r) 0.25f * (a + b) else 0.04f * minOf(a, b) + 6
+
+    /** Cells of [p] that aren't in [q], although nothing covers them in the picture [d] of [q]. */
+    private fun more(p: Plate, q: Plate, d: DetectedBoard?): Int {
+        val m = p.mask
+        var n = 0
+        for (j in 0 until m.h) for (i in 0 until m.w) if (m.at(i, j)) {
+            val x = m.x0 + (i + .5f) * m.cell; val y = m.y0 + (j + .5f) * m.cell
+            if (!q.mask.contains(x, y) && (d == null || d.plates.none { it !== q && it.color != q.color && it.mask.contains(x, y) })) n++
+        }
+        return n
+    }
 
     private fun coveredBy(plates: List<Plate>, k: Int, x: Float, y: Float): Boolean {
         var other = false
@@ -174,12 +192,10 @@ class LevelBuilder {
         return true
     }
 
-    private fun touches(p: Plate, h: Int, r: Float): Boolean {
-        if (p.mask.contains(xs[h], ys[h])) return true
-        for (k in 0 until 8) {
-            val a = k * Math.PI / 4
-            if (p.mask.contains(xs[h] + 0.75f * r * Math.cos(a).toFloat(), ys[h] + 0.75f * r * Math.sin(a).toFloat())) return true
-        }
-        return false
+    private fun touches(p: Plate, h: Int, r: Float) = p.field.at(xs[h], ys[h]) > -Physics.HOLE * r
+
+    private companion object {
+        /** How far a hidden screw can be from the visible part of its plate, in screw radii (6.6 seen below a big disc). */
+        const val HIDDEN = 8
     }
 }

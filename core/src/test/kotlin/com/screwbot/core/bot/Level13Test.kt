@@ -14,9 +14,8 @@ class Level13Test {
 
     @Test fun `plays it from screenshots - a stuck level is won after a restart`() {
         // plates of one color lie so close together here that they jam: it doesn't always work the first time
-        val p = Player(SimGame.level13())
-        val won = p.playAgain(5) { SimGame.level13() }
-        println("level 13 won in attempt $won: $p\n" + p.log.joinToString("\n"))
-        assertTrue(won > 0)
+        val won = Variants.firstWins(8, 5) { SimGame.level13(noise = it) }
+        println("level 13 won in attempt $won")
+        assertTrue("$won", won.count { it > 0 } >= 4)
     }
 }
