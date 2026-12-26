@@ -31,6 +31,9 @@ class LevelBuilder {
 
     fun reset() { xs.clear(); ys.clear(); panel = null; candidates = emptyList(); hidden.clear() }
 
+    /** Starts with the holes of a level played before, so that they keep their numbers. */
+    fun preset(x: List<Float>, y: List<Float>, p: Panel) { reset(); xs.addAll(x); ys.addAll(y); panel = p }
+
     private fun find(d: Disc, r: Float): Int {
         for (i in xs.indices) if (Level.hypot(xs[i] - d.x, ys[i] - d.y) < 0.6f * r) return i
         return -1

@@ -12,7 +12,7 @@ import kotlin.math.sin
  * Plates as rigid bodies with momentum (position based dynamics): they swing past their resting place, bump into
  * screws and plates of their color, slide off or get stuck. On purpose not the same as what the bot assumes.
  */
-class World(private val xs: FloatArray, private val ys: FloatArray, private val r: Float, private val plates: List<Plate>, private val through: List<List<Int>>, private val screws: Collection<Int>) {
+class World(private val xs: FloatArray, private val ys: FloatArray, private val r: Float, private val plates: List<Plate>, private val through: List<List<Int>>, private val screws: Collection<Int>, private val rnd: kotlin.random.Random? = null) {
     inner class Body(val k: Int) {
         val plate = plates[k]
         var x = plate.comX; var y = plate.comY; var a = 0f
@@ -40,7 +40,7 @@ class World(private val xs: FloatArray, private val ys: FloatArray, private val 
         occupied.remove(from); occupied.add(to); rest = 0
         for (b in bodies) if (b.alive) { b.pins.remove(from); if (inLine(b.k, to)) b.pins.add(to) }
         // nothing in a game is balanced perfectly
-        for (b in bodies) if (b.alive && !b.fixed) b.w += if ((from + to + b.k) % 2 == 0) 0.05f else -0.05f
+        for (b in bodies) if (b.alive && !b.fixed) b.w += rnd?.let { it.nextFloat() * 0.3f - 0.15f } ?: if ((from + to + b.k) % 2 == 0) 0.05f else -0.05f
     }
 
     fun advance(ms: Long) {
@@ -90,8 +90,24 @@ class World(private val xs: FloatArray, private val ys: FloatArray, private val 
         b.push(xs[h] - b.x, ys[h] - b.y, nx, ny, minOf(depth, 3f) / b.mobility(xs[h] - b.x, ys[h] - b.y, nx, ny))
     }
 
+    /** Do the boxes around both plates lie apart? */
+    private fun apart(a: Body, b: Body): Boolean {
+        val p = a.pose; val q = b.pose
+        fun box(t: Pose, m: com.screwbot.core.solver.Mask): FloatArray {
+            val o = floatArrayOf(1e9f, 1e9f, -1e9f, -1e9f)
+            for (k in 0 until 4) {
+                val x = m.x0 + (if (k and 1 == 0) 0f else m.w * m.cell); val y = m.y0 + (if (k and 2 == 0) 0f else m.h * m.cell)
+                val u = t.x(x, y); val v = t.y(x, y)
+                o[0] = minOf(o[0], u); o[1] = minOf(o[1], v); o[2] = maxOf(o[2], u); o[3] = maxOf(o[3], v)
+            }
+            return o
+        }
+        val u = box(p, a.plate.mask); val v = box(q, b.plate.mask)
+        return u[0] > v[2] || v[0] > u[2] || u[1] > v[3] || v[1] > u[3]
+    }
+
     private fun touch(a: Body, b: Body) {
-        if (hypot(a.x - b.x, a.y - b.y) > a.plate.radius + b.plate.radius) return
+        if (hypot(a.x - b.x, a.y - b.y) > a.plate.radius + b.plate.radius || apart(a, b)) return
         corners(a, b); corners(b, a)
     }
 
@@ -101,6 +117,7 @@ class World(private val xs: FloatArray, private val ys: FloatArray, private val 
         var best = 0.2f; var bx = 0f; var by = 0f; var bu = 0f; var bv = 0f
         for (i in o.indices step 4) {
             val x = tp.x(o[i], o[i + 1]); val y = tp.y(o[i], o[i + 1])
+            if (abs(x - s.x) > s.plate.radius || abs(y - s.y) > s.plate.radius) continue
             val u = sp.invX(x, y); val v = sp.invY(x, y); val d = f.at(u, v)
             if (d > best) { best = d; bx = x; by = y; bu = u; bv = v }
         }

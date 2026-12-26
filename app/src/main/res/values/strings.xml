@@ -17,6 +17,11 @@
     <string name="start_bot">Bật bot nổi / Start floating bot</string>
     <string name="stop_bot">Tắt bot / Stop bot</string>
     <string name="bot_hint">Mở game, vào level rồi bấm ▶ Auto. Hết level bot tự chờ level sau. Có lỗi thì bấm 📷 để lưu ảnh và nhật ký. / Open the game, start a level, press ▶ Auto. The bot waits for the next level by itself. Press 📷 to save a report.</string>
+    <string name="memory_title">Kinh nghiệm / Experience</string>
+    <string name="memory_stats">🧠 Nhớ %1$d màn, đã chơi %2$d ván, thắng %3$d / Knows %1$d levels, played %2$d games, won %3$d</string>
+    <string name="memory_hint">Bot nhớ từng màn: nước nào dẫn tới bí thì tránh, cách nào đã thắng thì đi lại. Bí nước thì chỉ cần bấm chơi lại màn, bot tự chạy tiếp. / The bot remembers every level: it avoids moves that led into a dead end and repeats what has worked. When it is stuck, just restart the level and it goes on.</string>
+    <string name="memory_clear">Xóa trí nhớ / Forget everything</string>
+    <string name="memory_clear_ask">Bot sẽ quên hết những gì đã học. / The bot will forget everything it has learned.</string>
     <string name="update_title">Cập nhật / Updates</string>
     <string name="current_version">Phiên bản hiện tại / Current version: v%1$s</string>
     <string name="check_update">Kiểm tra cập nhật / Check for updates</string>

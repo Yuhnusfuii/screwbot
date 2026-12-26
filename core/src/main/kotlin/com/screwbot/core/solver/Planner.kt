@@ -13,7 +13,16 @@ class Planner(
     private val banned: Set<Move> = emptySet(),
     /** Holes that are free right now; for others the bot has to wait until a plate has swung away. */
     private val visible: Long = -1L,
+    /** Experience from earlier games. */
+    private val advice: Advice? = null,
 ) {
+    interface Advice {
+        /** Extra cost of [m] when the screws are in the holes [board]; negative if it has worked. */
+        fun cost(board: Long, m: Move): Float
+        /** Holes that turned out to be covered on this board. */
+        fun shut(board: Long): Long
+    }
+
     val physics = Physics(level)
 
     class Plan(
@@ -69,14 +78,14 @@ class Planner(
                 count++
                 val plates = goalPlates.count { s.poses[it] != null }
                 val held = todo(s)
-                var g = n.g + 1f + cost(n.s, m)
+                var g = n.g + 1f + cost(n.s, m) + (advice?.cost(n.s.occupied, m) ?: 0f)
                 if (s.occupied in visited) g += 4f
                 if (physics.risky(n.s, s)) g += CATCH
                 if (n.parent == null && visible and bit(m.to) == 0L) g += 1.5f
                 // hidden plates may get in the way of holes, so don't use up all of them
                 var trap = 0f
                 if (plates > 0) {
-                    val open = physics.open(s)
+                    val open = free(s)
                     when (java.lang.Long.bitCount(open)) { 0 -> g += 2f * ROOM; 1 -> g += 0.7f * ROOM; 2 -> g += 0.2f * ROOM }
                     // and don't rely on guesses about loose plates alone
                     when (java.lang.Long.bitCount(physics.certain(s, open))) { 0 -> { g += RISK; trap = if (open == 0L) NO_WAY_OUT else 0.3f * NO_WAY_OUT }; 1 -> g += 0.3f * RISK }
@@ -106,8 +115,10 @@ class Planner(
         return minOf(c, 0.6f) + 0.0005f * level.dist(m.from, m.to) / level.r
     }
 
+    private fun free(s: Physics.State) = physics.open(s) and (if (s === physics.start) 0L else advice?.shut(s.occupied) ?: 0L).inv()
+
     private fun moves(s: Physics.State): List<Move> {
-        val open = physics.open(s)
+        val open = free(s)
         if (open == 0L) return emptyList()
         // holes that no plate is or can get in front of are all the same: only the nearest one is tried
         val under = physics.under(s)

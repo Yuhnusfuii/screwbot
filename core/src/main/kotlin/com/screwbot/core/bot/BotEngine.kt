@@ -14,7 +14,7 @@ import com.screwbot.core.vision.PixelImage
  * Levels are timed, so moves that can't disturb each other are tapped in one go, and a complete plan is kept as long
  * as the board looks as expected. Whatever turns out differently (hidden plates!) leads to a new plan.
  */
-class BotEngine(private val tuning: Tuning, private val ui: Ui, private val device: () -> Device?) {
+class BotEngine(private val tuning: Tuning, private val ui: Ui, private val memory: Memory = Memory(), private val device: () -> Device?) {
 
     interface Device {
         suspend fun screenshot(): PixelImage?
@@ -42,10 +42,15 @@ class BotEngine(private val tuning: Tuning, private val ui: Ui, private val devi
 
     private val holes = LevelBuilder()
     private val visited = HashSet<Long>()
-    /** Boards where an earlier attempt at this level got stuck. */
-    private val dead = HashSet<Long>()
-    private val trail = ArrayList<Long>()
-    private var attempts = 0
+    /** What is known about this level from earlier games. */
+    private var known: Memory.Level? = null
+    /** The moves of this game that worked, and how many of them belong to the last taps. */
+    private val steps = ArrayList<Memory.Step>()
+    private var fresh = 0
+    /** Boards where the known way didn't work this time. */
+    private val lostWay = HashSet<Long>()
+    /** Nothing should be left after the last move. */
+    private var finishing = false
     /** How often there was nothing left to do since a move last worked. */
     private var dry = 0
     /** Fewest plates seen so far, and the number of moves when that was. */
@@ -94,23 +99,30 @@ class BotEngine(private val tuning: Tuning, private val ui: Ui, private val devi
             val full = plan == null || away
             val d = look(dev, full)
             if (d == null || full && d.plates.isEmpty()) {
+                // a dialog over the board (time is up) hides plates too, but also screws
+                if (d != null && steps.isNotEmpty() && (finishing || d.screws.size == screwCount)) over(true)
                 plan = null; last = null
-                if (single || dev.now() - lastBoard > IDLE_LIMIT_MS) return ui.status(if (d == null) "❓ Không thấy bàn chơi / No board found" else "🎉 Xong / Done")
-                ui.status(if (d == null) "🔎 Đang chờ bàn chơi… / Waiting for a board…" else "🎉 Xong, chờ level sau / Done, waiting for the next level")
+                if (single || dev.now() - lastBoard > IDLE_LIMIT_MS) return ui.status(if (blind) BLIND else if (d == null) "❓ Không thấy bàn chơi / No board found" else "🎉 Xong / Done")
+                ui.status(if (blind) BLIND else if (d == null) "🔎 Đang chờ bàn chơi… / Waiting for a board…" else "🎉 Xong, chờ level sau / Done, waiting for the next level")
                 ui.board(null, null, null)
                 dev.pause(WAIT_MS)
                 continue
             }
             lastBoard = dev.now()
-            if (!holes.sameLevel(d)) newLevel()
+            if (!holes.sameLevel(d)) { if (finishing) over(true); newLevel() }
             if (holes.holeCount == 0) {
                 // levels slide in: start when two pictures in a row show the same
                 val again = look(dev, true)
                 if (again == null || again.discs.size != d.discs.size || !same(d, again)) { plan = null; dev.pause(80); continue }
+                recognize(again)
                 holes.read(d)
                 val seen = holes.read(again)
-                startScrews = seen.screws; screwCount = bitCount(seen.screws)
+                screwCount = bitCount(seen.screws)
+                startScrews = known?.start ?: seen.screws
+                if (known == null) known = Memory.Level(again.panel.width, again.panel.height, seen.screws, again.plates.map { it.color }.toSet()).also { memory.add(it) }
+                ui.trace("level: ${known!!.games} games, ${known!!.wins} won")
                 before = d
+                if (!single && follow(dev, again, seen)) continue
                 plan(again, seen)
                 if (!act(dev, again, seen, single)) continue
                 if (single) return
@@ -118,17 +130,36 @@ class BotEngine(private val tuning: Tuning, private val ui: Ui, private val devi
             }
 
             val seen = holes.read(d)
-            if (last == null && seen.screws == startScrews && trail.size > 1) restarted()
+            if (steps.isNotEmpty() && (last == null && seen.screws == startScrews || bitCount(seen.screws and board.inv()) > 2 && bitCount(seen.screws and expected.inv()) > 2)) {
+                restarted()
+                if (!full) continue
+            }
             if (last != null && !worked(dev, d, seen)) continue
+            board = seen.screws; visited.add(board)
+            known?.free(board, seen.open)
+            if (missing.isNotEmpty()) {
+                val m = missing; missing = emptyList()
+                if (!single && m.all { seen.open and bit(it.to) != 0L }) {
+                    ui.trace("again ${m.map { "${it.from}>${it.to}" }}")
+                    plan = null; make(dev, d, m, seen.screws); dev.pause((SETTLE_MS * slow).toLong())
+                    continue
+                }
+            }
+            if (!single && !away) {
+                val n = blocked
+                if (follow(dev, d, seen)) { blocked = 0; stuckSince = -1L; continue }
+                if (waitsForKnown) { blocked = n; dev.pause(60); continue }
+            }
             if (plan == null || step >= plan!!.moves.size) {
                 away = false
                 if (!full) { plan = null; continue } // planning needs a complete picture
+                finishing = false // there still are plates
                 val n = d.plates.count { it.cells * it.mask.cell * it.mask.cell > 8 * d.r * d.r }
                 if (n < fewest) { fewest = n; fewestAt = done }
                 if (done - fewestAt > MAX_IDLE && !single) {
                     ui.trace("$n plates since ${done - fewestAt} moves")
-                    remember(); fewest = Int.MAX_VALUE; plan = null
-                    return ui.status(STUCK)
+                    if (!stuck(dev)) return
+                    continue
                 }
                 // unclear what is going on: look twice to see what moves
                 val first = before
@@ -142,9 +173,11 @@ class BotEngine(private val tuning: Tuning, private val ui: Ui, private val devi
                 plan = null
                 if (stuckSince < 0) stuckSince = dev.now()
                 ui.trace("no move: ${seen.open.toString(2)} open")
-                if (single || dev.now() - stuckSince > STUCK_MS || dry > MAX_DRY) {
-                    remember()
-                    return ui.status(STUCK)
+                if (single) return ui.status("🧩 Bí nước / Stuck")
+                if (dev.now() - stuckSince > STUCK_MS || dry > MAX_DRY) {
+                    if (!stuck(dev)) return
+                    stuckSince = -1L; blocked = 0; dry = 0
+                    continue
                 }
                 dry++
                 mistrusted.clear(); banned.clear(); refused.clear()
@@ -169,6 +202,7 @@ class BotEngine(private val tuning: Tuning, private val ui: Ui, private val devi
             } else if (++blocked >= 3) {
                 // it should have become free by now: do something else first
                 mistrusted[p.moves[step].to] = done; plan = null; blocked = 0
+                known?.covered(seen.screws, p.moves[step].to)
             }
         }
     }
@@ -178,7 +212,7 @@ class BotEngine(private val tuning: Tuning, private val ui: Ui, private val devi
         val m = last!!
         if (seen.screws == expected) {
             if (++good > 1) slow = maxOf(1f, slow * 0.8f)
-            last = null; odd = 0; dry = 0
+            last = null; odd = 0; dry = 0; fresh = 0; repairs = 0
             return true
         }
         odd++
@@ -195,6 +229,15 @@ class BotEngine(private val tuning: Tuning, private val ui: Ui, private val devi
             return false
         }
         if (seen.screws and bit(m.from) != 0L && ++failures > 2) { banned[m] = done; failures = 0 }
+        // only the moves that were really made count
+        val tried = steps.takeLast(fresh)
+        repeat(minOf(fresh, steps.size)) { steps.removeAt(steps.size - 1) }
+        var from = tried.firstOrNull()?.board ?: 0L
+        for (s in tried) if (seen.screws and bit(s.move.from) == 0L && seen.screws and bit(s.move.to) != 0L) steps.add(Memory.Step(from, s.move, false, s.gap).also { from = it.after })
+        // a tap got lost: do what is missing before anything else
+        if (repairs++ < 2) missing = tried.map { it.move }.filter { seen.screws and bit(it.from) != 0L && seen.screws and bit(it.to) == 0L && refused[it.to] != done }
+        if (refused[m.to] == done) known?.refused(from, m)
+        fresh = 0; finishing = false
         plan = null; last = null; odd = 0
         return false
     }
@@ -207,20 +250,76 @@ class BotEngine(private val tuning: Tuning, private val ui: Ui, private val devi
         val n = if (single) 1 else batch(p, seen.open)
         ui.trace("move ${p.moves.subList(step, step + n).map { "${it.from}>${it.to}" }} of ${p.moves.size - step} complete=${p.complete}")
         ui.board(d, holes, p.moves[step])
+        make(dev, d, p.moves.subList(step, step + n), seen.screws)
+        step += n
+        finishing = p.complete && step == p.moves.size
+        ui.status("🔩 $done vít / screws · còn ${p.moves.size - step} bước / moves left${if (p.complete) "" else "+"}")
+        // hidden plates come to light when one falls: an incomplete plan is only good until then
+        if (!p.complete && plates(p, step) < plates(p, step - n)) step = p.moves.size
+        dev.pause((SETTLE_MS * slow).toLong())
+        return true
+    }
+
+    /** Taps [moves] one after the other. */
+    private suspend fun make(dev: Device, d: DetectedBoard, moves: List<Move>, from: Long) {
+        val n = moves.size
+        val gap = if (steps.isEmpty()) 0 else (dev.now() - lastMake).toInt()
+        lastMake = dev.now()
         taps(dev) {
             for (k in 0 until n) {
-                val m = p.moves[step + k]
+                val m = moves[k]
                 dev.move(holes.x(m.from) * d.scale, holes.y(m.from) * d.scale, holes.x(m.to) * d.scale, holes.y(m.to) * d.scale, (tuning.tapGapMs * slow).toLong())
                 if (k < n - 1) dev.pause((MOVE_GAP_MS * slow).toLong())
             }
         }
-        last = p.moves[step + n - 1]
-        step += n; done += n
-        expected = p.states[step].occupied
-        visited.add(expected); trail.add(expected)
-        ui.status("🔩 $done vít / screws · còn ${p.moves.size - step} bước / moves left${if (p.complete) "" else "+"}")
-        // hidden plates come to light when one falls: an incomplete plan is only good until then
-        if (!p.complete && plates(p, step) < plates(p, step - n)) step = p.moves.size
+        last = moves.last(); done += n; fresh = n
+        expected = from
+        moves.forEachIndexed { k, m -> steps.add(Memory.Step(expected, m, k < n - 1, if (k == 0) gap else 0).also { expected = it.after }) }
+    }
+
+    /** When the last taps began. */
+    private var lastMake = 0L
+    /** Moves of the last batch that didn't happen. */
+    private var missing: List<Move> = emptyList()
+    private var repairs = 0
+
+    private var waitsForKnown = false
+    private var knownBlocked = 0
+
+    /** Goes on like in an earlier game that was won. Returns false if there is none or its next hole is covered. */
+    private suspend fun follow(dev: Device, d: DetectedBoard, seen: LevelBuilder.Seen): Boolean {
+        waitsForKnown = false
+        val l = known ?: return false
+        if (seen.screws in lostWay) return false
+        val moves = ArrayList<Move>()
+        var whole = true
+        var b = seen.screws
+        while (moves.size < MAX_BATCH) {
+            val (m, e) = l.known(b, visited) ?: break
+            if (seen.open and bit(m.to) == 0L) { whole = false; break }
+            moves.add(m)
+            b = (b and bit(m.from).inv()) or bit(m.to)
+            if (!e.joined) break
+        }
+        if (moves.isEmpty()) {
+            if (l.known(b, visited) == null) return false
+            // plates swing a little differently every time: give them a moment
+            if (++knownBlocked < 8) { waitsForKnown = true; return false }
+            ui.trace("the known way is blocked"); lostWay.add(seen.screws); knownBlocked = 0
+            return false
+        }
+        // half of what was done in one go is something else: rather wait a little
+        if (!whole && ++knownBlocked < WHOLE) { waitsForKnown = true; return false }
+        // the same rhythm as then: swinging plates are where they were
+        val rest = l.known(seen.screws, visited)!!.second.gap.coerceAtMost(MAX_GAP_MS) - (dev.now() - lastMake)
+        if (steps.isNotEmpty() && rest > 80) { dev.pause(rest - 60); waitsForKnown = true; return false }
+        knownBlocked = 0; fewestAt = done
+        plan = null; away = false
+        ui.trace("known ${moves.map { "${it.from}>${it.to}" }}")
+        ui.board(d, holes, moves[0])
+        make(dev, d, moves, seen.screws)
+        finishing = l.known(b, visited) == null
+        ui.status("🧠 $done vít / screws · đi theo cách đã thắng / a way that has worked")
         dev.pause((SETTLE_MS * slow).toLong())
         return true
     }
@@ -230,9 +329,14 @@ class BotEngine(private val tuning: Tuning, private val ui: Ui, private val devi
     /** Plates left after [k] moves, without those of which only a corner is known. */
     private fun plates(p: Planner.Plan, k: Int) = p.states[k].poses.indices.count { p.states[k].poses[it] != null && planner!!.physics.unresolved and bit(it) == 0L }
 
+    /** Android didn't give a picture at all. */
+    private var blind = false
+
     private suspend fun look(dev: Device, full: Boolean): DetectedBoard? {
         ui.beforeCapture()
-        val img = try { dev.screenshot() } finally { ui.afterCapture() } ?: return null
+        val img = try { dev.screenshot() } finally { ui.afterCapture() }
+        blind = img == null
+        if (img == null) return null
         return if (full) BoardDetector.detect(img, holes.panel) else BoardDetector.follow(img, holes.panel)
     }
 
@@ -267,36 +371,77 @@ class BotEngine(private val tuning: Tuning, private val ui: Ui, private val devi
         p.cells * p.mask.cell * p.mask.cell > 8 * b.r * b.r && a.plates.none { it.color == p.color && Math.abs(it.comX - p.comX) + Math.abs(it.comY - p.comY) < 0.25f * b.r }
     }
 
-    private fun newLevel() {
-        last = null; odd = 0; attempts = 0; fewest = Int.MAX_VALUE; fewestAt = 0
-        holes.reset(); visited.clear(); dead.clear(); trail.clear(); banned.clear(); mistrusted.clear(); refused.clear(); plan = null; done = 0
+    /** Is this a level that was played before, maybe on another day? */
+    private fun recognize(d: DetectedBoard) {
+        val colors = d.plates.map { it.color }.toSet()
+        val l = memory.find { l ->
+            Math.abs(l.width - d.panel.width) < 8 && Math.abs(l.height - d.panel.height) < 8 && bitCount(l.start) == d.screws.size &&
+                l.colors.containsAll(colors) && l.colors.size - colors.size <= 1 + l.colors.size / 3 &&
+                d.discs.all { c -> l.xs.indices.any { Math.abs(l.xs[it] + d.panel.left - c.x) < 0.4f * d.r && Math.abs(l.ys[it] + d.panel.top - c.y) < 0.4f * d.r } }
+        } ?: return
+        holes.preset(l.xs.map { it + d.panel.left }, l.ys.map { it + d.panel.top }, d.panel)
+        known = l
     }
 
-    /** This attempt went wrong: the next ones leave its way earlier and earlier. */
-    private fun remember() {
-        if (trail.size < 2) return
-        attempts++
-        fewest = Int.MAX_VALUE; fewestAt = 0
-        dead.addAll(trail.drop(1).takeLast(2 + 3 * attempts))
-        trail.clear()
+    /** The game is won or lost: learn from it. */
+    private fun over(win: Boolean) {
+        val l = known
+        if (l != null && steps.isNotEmpty()) {
+            val p = holes.panel!!
+            l.xs.clear(); l.ys.clear()
+            for (h in 0 until holes.holeCount) { l.xs.add(holes.x(h) - p.left); l.ys.add(holes.y(h) - p.top) }
+            l.learn(steps, win)
+            ui.trace("learned from ${steps.size} moves: ${if (win) "won" else "lost"} (${l.wins} of ${l.games})")
+            memory.save()
+        }
+        forget()
+    }
+
+    /** Everything that is only about the current game. */
+    private fun forget() {
+        steps.clear(); missing = emptyList(); repairs = 0; fresh = 0; finishing = false; lostWay.clear(); knownBlocked = 0; waitsForKnown = false
+        last = null; odd = 0; dry = 0; before = null; away = false; plan = null; done = 0; fewest = Int.MAX_VALUE; fewestAt = 0
+        visited.clear(); banned.clear(); mistrusted.clear(); refused.clear()
+    }
+
+    /** Nothing works any more: waits until the user starts the level again (true) or gives up. */
+    private suspend fun stuck(dev: Device): Boolean {
+        over(false)
+        ui.status("🧩 Bí nước (ván ${known?.games ?: 1}) – bấm chơi lại màn, bot tự chạy tiếp cách khác / Stuck – restart the level, the bot goes on by itself")
+        val since = dev.now()
+        while (dev.now() - since < IDLE_LIMIT_MS) {
+            dev.pause(WAIT_MS)
+            val d = look(dev, false)
+            if (d == null) continue // a menu, an ad, …
+            if (!holes.sameLevel(d)) return true
+            val s = holes.read(d).screws
+            if (s == startScrews && s != board || bitCount(s and board.inv()) > 0 && bitCount(s) == screwCount) { restarted(); return true }
+        }
+        return false
+    }
+
+    /** Where the screws were when the bot looked last. */
+    private var board = 0L
+
+    private fun newLevel() {
+        forget()
+        known = null; holes.reset()
     }
 
     /** Same level from the beginning: stay away from where it went wrong. */
     private fun restarted() {
-        remember()
-        visited.clear(); trail.clear(); banned.clear(); mistrusted.clear(); refused.clear(); plan = null; done = 0
+        over(finishing)
     }
 
     private fun plan(d: DetectedBoard, seen: LevelBuilder.Seen) {
         val level = holes.level(d, seen, mistrusted.filterValues { done - it < MISTRUST_MOVES }.keys.fold(0L) { m, h -> m or bit(h) }, before,
             refused.filterValues { done - it < REFUSED_MOVES }.keys.fold(0L) { m, h -> m or bit(h) })
-        val pl = Planner(level, visited + dead, banned.filterValues { done - it < BAN_MOVES }.keys, seen.open and level.closed.inv())
+        val pl = Planner(level, visited, banned.filterValues { done - it < BAN_MOVES }.keys, seen.open and level.closed.inv(), known)
         planner = pl
         // the clock of a level starts with the first move, so there is time to think before it
-        plan = pl.solve(if (seen.screws == startScrews && trail.size <= 1) FIRST_BUDGET_MS else PLAN_BUDGET_MS)
+        plan = pl.solve(if (seen.screws == startScrews && steps.isEmpty()) FIRST_BUDGET_MS else PLAN_BUDGET_MS)
         step = 0
         ui.trace("plan ${plan!!.moves.size} complete=${plan!!.complete} progress=${plan!!.progress} ${plan!!.explored} nodes ${plan!!.timeMs}ms plates ${d.plates.map { BoardDetector.colorName(it.color) }}")
-        if (trail.isEmpty()) trail.add(seen.screws)
         visited.add(seen.screws)
         ui.board(d, holes, plan!!.moves.firstOrNull())
     }
@@ -339,10 +484,14 @@ class BotEngine(private val tuning: Tuning, private val ui: Ui, private val devi
         private const val REFUSED_MOVES = 8
         private const val WAIT_MS = 500L
         private const val IDLE_LIMIT_MS = 120_000L
+        /** Longest pause of an earlier game that is repeated. */
+        private const val MAX_GAP_MS = 2_500
+        /** How often to look again for the rest of a known batch. */
+        private const val WHOLE = 4
+        private const val BLIND = "⚠ Android không cho chụp màn hình – tắt rồi bật lại trợ năng Screw Bot / No screenshots – switch the Screw Bot accessibility service off and on"
         private const val STUCK_MS = 1_500L
         private const val MAX_WAITS = 6
         private const val MAX_IDLE = 14
-        private const val STUCK = "🧩 Bí nước – chơi lại màn rồi bấm Auto, bot sẽ thử cách khác / Stuck – restart the level and press Auto, the bot tries another way"
         private const val MAX_DRY = 3
     }
 }

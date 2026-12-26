@@ -39,8 +39,11 @@ class SimGame(
     private val loseTap: Int = 0,
     /** Colors from the uppermost layer to the lowest one. */
     private val layers: List<Int> = COLORS.indices.toList(),
+    /** Makes every game a little different: pushes, delays and lost taps (3 %). 0 = always the same. */
+    noise: Int = 0,
 ) : BotEngine.Device {
     private val r = 14.5f
+    private val rnd = if (noise == 0) null else kotlin.random.Random(noise)
     val level: Level
     private val world: World
     private val shapes: List<Area>
@@ -68,7 +71,7 @@ class SimGame(
             Plate(bars[k].color, Mask(bb.x.toFloat(), bb.y.toFloat(), 2f, w, h, bits), bars[k].through.map { holes[it] })
         }
         level = Level(FloatArray(holes.size) { holes[it][0] }, FloatArray(holes.size) { holes[it][1] }, r, screws.fold(0L) { m, i -> m or bit(i) }, plates)
-        world = World(level.xs, level.ys, r, plates, bars.map { it.through }, screws)
+        world = World(level.xs, level.ys, r, plates, bars.map { it.through }, screws, rnd)
         world.advance(3000)
     }
 
@@ -86,6 +89,7 @@ class SimGame(
     override suspend fun tap(x: Float, y: Float): Boolean {
         pass(45)
         if (loseTap > 0 && ++taps % loseTap == 0) return true
+        rnd?.let { pass(it.nextLong(0, 25)); if (it.nextInt(100) < 3) return true }
         val f = 576f / out
         val h = holes.indices.minByOrNull { hypot(holes[it][0] - x * f, holes[it][1] - y * f) }!!
         if (hypot(holes[h][0] - x * f, holes[h][1] - y * f) > 1.3f * r) return true
@@ -162,19 +166,27 @@ class SimGame(
          * Random level: bars and blocks through holes on a grid, no two plates of one color overlap, three spare holes.
          * Only levels that can be solved within a short search are returned.
          */
-        fun random(seed: Int): SimGame {
+        private class Design(val holes: List<FloatArray>, val screws: List<Int>, val bars: List<Bar>)
+        private val designs = java.util.concurrent.ConcurrentHashMap<Pair<Int, Boolean>, Design>()
+
+        /** [hard]: more plates and only two spare holes. */
+        fun random(seed: Int, hard: Boolean = false, noise: Int = 0): SimGame =
+            designs.getOrPut(seed to hard) { design(seed, hard) }.let { SimGame(it.holes, it.screws, it.bars, noise = noise) }
+
+        private fun design(seed: Int, hard: Boolean): Design {
             val rnd = kotlin.random.Random(seed)
             while (true) {
                 val cols = rnd.nextInt(3, 6); val rows = rnd.nextInt(3, 6)
                 val dx = 340f / (cols - 1); val dy = 340f / (rows - 1)
                 val h = ArrayList<FloatArray>()
-                for (k in 0 until 3) h.add(floatArrayOf(241f + 47 * k, 381f))
+                val spare = if (hard) 2 else 3
+                for (k in 0 until spare) h.add(floatArrayOf(241f + 47 * k, 381f))
                 for (j in 0 until rows) for (i in 0 until cols) h.add(floatArrayOf(118f + i * dx, 480f + j * dy))
-                fun id(i: Int, j: Int) = 3 + j * cols + i
+                fun id(i: Int, j: Int) = spare + j * cols + i
                 val bars = ArrayList<Bar>()
                 val areas = ArrayList<Pair<Int, Area>>()
                 for (attempt in 0 until 60) {
-                    if (bars.size >= 5 + seed % 5) break
+                    if (bars.size >= (if (hard) 8 + seed % 4 else 5 + seed % 5)) break
                     val i = rnd.nextInt(cols); val j = rnd.nextInt(rows)
                     val di = rnd.nextInt(-1, 2); val dj = rnd.nextInt(0, 2); val len = rnd.nextInt(1, 4)
                     if (di == 0 && dj == 0) continue
@@ -192,16 +204,16 @@ class SimGame(
                     if (h.indices.any { it !in through && area.intersects(h[it][0] - 15.0, h[it][1] - 15.0, 30.0, 30.0) }) continue
                     bars.add(bar); areas.add(color to area)
                 }
-                if (bars.size < 4) continue
+                if (bars.size < (if (hard) 7 else 4)) continue
                 val used = bars.flatMap { it.through }.toSortedSet()
-                val keep = (0..2) + used
-                val g = SimGame(keep.map { h[it] }, (3 until keep.size).toList(), bars.map { Bar(it.color, it.cx, it.cy, it.w, it.h, it.angle, it.through.map(keep::indexOf)) })
-                if (com.screwbot.core.solver.Planner(g.level).solve(400).complete) return g
+                val keep = (0 until spare) + used
+                val g = Design(keep.map { h[it] }, (spare until keep.size).toList(), bars.map { Bar(it.color, it.cx, it.cy, it.w, it.h, it.angle, it.through.map(keep::indexOf)) })
+                if (com.screwbot.core.solver.Planner(SimGame(g.holes, g.screws, g.bars).level).solve(400).complete) return g
             }
         }
 
         /** Level 13 of the video, hidden parts as they came to light in it. */
-        fun level13(out: Int = 576, loseTap: Int = 0): SimGame {
+        fun level13(out: Int = 576, loseTap: Int = 0, noise: Int = 0): SimGame {
             val h = listOf(241 to 381, 288 to 381, 334 to 381, 166 to 496, 288 to 545, 364 to 545, 409 to 496, 166 to 632, 217 to 632, 288 to 632, 409 to 632,
                 166 to 767, 288 to 718, 364 to 718, 409 to 768).map { floatArrayOf(it.first.toFloat(), it.second.toFloat()) }
             fun bar(c: Int, a: Int, b: Int, vararg mid: Int): Bar {
@@ -215,11 +227,11 @@ class SimGame(
                 block(143, 690, 332, 796, 11, 12), block(340, 696, 436, 796, 13, 14),
                 bar(1, 9, 13), bar(2, 3, 11, 7), bar(2, 4, 12, 9), bar(2, 6, 14, 10),
                 bar(3, 3, 6), bar(3, 11, 14), bar(5, 11, 6, 9),
-            ), out, loseTap)
+            ), out, loseTap, noise = noise)
         }
 
         /** Level 15, from a video of the bot playing it. */
-        fun level15(out: Int = 576, loseTap: Int = 0): SimGame {
+        fun level15(out: Int = 576, loseTap: Int = 0, noise: Int = 0): SimGame {
             val h = listOf(185 to 462, 161 to 734, 379 to 735, 355 to 463, 270 to 463, 313 to 549, 226 to 549, 401 to 594, 139 to 594, 226 to 637, 313 to 637, 237 to 353, 303 to 353)
                 .map { floatArrayOf(it.first * 576f / 540, it.second * 576f / 540) }
             fun bar(c: Int, a: Int, b: Int, extra: Float = 56f, th: List<Int> = listOf(a, b)) = (h[b][0] - h[a][0]).let { dx -> (h[b][1] - h[a][1]).let { dy ->
@@ -248,7 +260,7 @@ class SimGame(
                 cross(0, 8, 6, 97f, 507f), cross(3, 7, 5, 479f, 507f),
                 bar(5, 6, 5), bar(5, 9, 1), bar(5, 10, 2), bar(1, 0, 3, 90f, listOf(0, 4, 3)),
                 Bar(1, 288f, 703f, 0f, 0f, 0f, listOf(9, 10), body),
-            ), out, loseTap, layers = listOf(2, 0, 6, 3, 5, 1, 4, 7))
+            ), out, loseTap, layers = listOf(2, 0, 6, 3, 5, 1, 4, 7), noise = noise)
         }
     }
 }

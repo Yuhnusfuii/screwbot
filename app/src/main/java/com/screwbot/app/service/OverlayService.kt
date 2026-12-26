@@ -27,6 +27,7 @@ import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.screwbot.app.BotSettings
+import com.screwbot.app.Experience
 import com.screwbot.app.MainActivity
 import com.screwbot.app.R
 import com.screwbot.app.BuildConfig
@@ -75,7 +76,7 @@ class OverlayService : Service(), BotEngine.Ui {
         super.onCreate()
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         settings = BotSettings(this)
-        engine = BotEngine(settings, this, { BotAccessibilityService.instance })
+        engine = BotEngine(settings, this, Experience.get(this)) { BotAccessibilityService.instance }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {

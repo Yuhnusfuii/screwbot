@@ -96,6 +96,11 @@ class MainActivity : AppCompatActivity() {
 
         setupSettings()
         setupUpdates()
+        findViewById<MaterialButton>(R.id.clearMemoryButton).setOnClickListener {
+            MaterialAlertDialogBuilder(this).setTitle(R.string.memory_clear).setMessage(R.string.memory_clear_ask)
+                .setNegativeButton(R.string.cancel, null)
+                .setPositiveButton(R.string.memory_clear) { _, _ -> Experience.get(this).clear(); showExperience() }.show()
+        }
 
         if (Build.VERSION.SDK_INT >= 33) notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
@@ -103,6 +108,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         refreshPermissionStatus()
+        showExperience()
         pendingInstall?.let { apk ->
             if (AppUpdater.canInstall(this) && apk.exists()) {
                 pendingInstall = null
@@ -115,6 +121,11 @@ class MainActivity : AppCompatActivity() {
             lastUpdateCheck = now
             checkForUpdates(userInitiated = false)
         }
+    }
+
+    private fun showExperience() {
+        val m = Experience.get(this)
+        findViewById<TextView>(R.id.memoryStats).text = getString(R.string.memory_stats, m.size, m.games, m.wins)
     }
 
     // ------------------------------------------------------------------ permissions

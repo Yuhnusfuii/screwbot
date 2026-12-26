@@ -17,9 +17,9 @@ export JAVA_HOME="C:\Program Files\Android\openjdk\jdk-21.0.8"
 
 | Path | Role |
 |---|---|
-| `core/` (plain JVM, no Android) | `vision/BoardDetector` screenshot → screws, holes, plates; `vision/LevelBuilder` remembers holes of a level; `solver/Physics` what plates do; `solver/Planner` search; `bot/BotEngine` main loop |
-| `core/src/test` | `SimGame` = drawn game with a virtual clock, `World` = its physics (momentum, jams; on purpose not the solver's); `RandomLevels`; `Sweep` / `Trace` (mains, not tests) compare settings / draw a game step by step; `resources/frames`: `f*` level 13 played by hand, `g*` level 15 played by the bot |
-| `app/` | `service/` (accessibility, overlay), `MainActivity`, `update/AppUpdater`, `Images` (debug drawing, reports) |
+| `core/` (plain JVM, no Android) | `vision/BoardDetector` screenshot → screws, holes, plates; `vision/LevelBuilder` remembers holes of a level; `solver/Physics` what plates do; `solver/Planner` search; `bot/BotEngine` main loop; `bot/Memory` what was learned per level |
+| `core/src/test` | `SimGame` = drawn game with a virtual clock, `World` = its physics (momentum, jams; on purpose not the solver's); `RandomLevels`; `Sweep` / `Trace` / `Training` (mains, not tests) compare settings / draw a game step by step / play levels again and again (does it learn?); `resources/frames`: `f*` level 13 played by hand, `g*` level 15 played by the bot |
+| `app/` | `service/` (accessibility, overlay), `MainActivity`, `Experience` (keeps the memory in `filesDir/memory.txt`), `update/AppUpdater`, `Images` (debug drawing, reports) |
 
 ## Game rules (from videos of levels 13 and 15, everything else is an assumption)
 
@@ -40,7 +40,13 @@ export JAVA_HOME="C:\Program Files\Android\openjdk\jdk-21.0.8"
 - **What is seen beats what is calculated**: a plate that lies still although it should swing or fall is held by screws
   hidden below other plates (`LevelBuilder.hiddenPins`) or lies on something (`Level.still`).
 - Where loose plates end up is a guess: the planner must keep a hole that is free for sure (`Physics.certain`).
-- A stuck level must be played differently next time (`BotEngine.remember`), and never shuffle screws forever.
+- **Learning** (`Memory`): a board is the bit mask of its screws. After a game, its moves are praised or blamed (most of all the
+  last ones before a dead end); the planner pays for blamed moves, and a way that has won is repeated without planning
+  (`BotEngine.follow`), in the same rhythm (`Edge.gap`: plates still swing; without it wins are not repeatable). Levels are recognized by size, colors and screws. Holes must keep their numbers, so what is learned
+  goes with the hole list of the level. Check changes with `Training`: later attempts must be won more often than the first.
+- Never learn from a guess: only moves seen to have worked are recorded, and a dialog over the board is not a win.
+- Everything about one game is cleared in `BotEngine.forget`; leftovers (`visited`!) keep the next game off the proven way.
+- When stuck, the bot learns, then waits until the user restarts the level and goes on by itself. Never shuffle screws forever.
 - The APK is the debug build with `isDebuggable = false`: debuggable, planning took 4 s instead of 0.3 s.
 - `takeScreenshot` allows one picture per 333 ms, so don't add screenshots to the loop.
 - Overlay windows that let touches through must stay at alpha <= 0.8 (Android 12+ blocks touches otherwise).
