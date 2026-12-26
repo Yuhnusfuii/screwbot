@@ -1,0 +1,44 @@
+<!doctype html><meta name=viewport content="width=device-width,user-scalable=no"><title>game</title>
+<style>*{margin:0;touch-action:none}body{overflow:hidden;background:#4a90ff}</style><canvas id=c></canvas>
+<script>
+// Level 13 of the reference video with the rules seen in it. For testing the bot on an emulator; not the real game.
+const P=[[241,381],[288,381],[334,381],[166,496],[288,545],[364,545],[409,496],[166,632],[217,632],[288,632],[409,632],[166,767],[288,718],[364,718],[409,768]],R=14.5
+const COL={red:'#ec4849',purple:'#9a58e4',blue:'#3886f0',green:'#5cc84e',orange:'#ff8a38'}, Z=['orange','green','blue','purple','red']
+const blk=(l,t,r,b,...h)=>({c:'red',x:(l+r)/2,y:(t+b)/2,w:r-l,h:b-t,a:0,holes:h})
+const bar=(c,a,b,...m)=>{const dx=P[b][0]-P[a][0],dy=P[b][1]-P[a][1];return{c,x:(P[a][0]+P[b][0])/2,y:(P[a][1]+P[b][1])/2,w:Math.hypot(dx,dy)+(c=='green'?92:62),h:46,a:Math.atan2(dy,dx),holes:[a,b,...m]}}
+let plates,screws,sel,fly,moves,won
+function reset(){plates=[blk(143,471,332,576,3,4),blk(340,473,436,571,5,6),blk(145,585,241,684,7,8),blk(252,582,441,686,9,10),blk(143,690,332,796,11,12),blk(340,696,436,796,13,14),
+ bar('purple',9,13),bar('blue',3,11,7),bar('blue',4,12,9),bar('blue',6,14,10),bar('green',3,6),bar('green',11,14),bar('orange',11,6,9)]
+ for(const p of plates){const c=Math.cos(p.a),s=Math.sin(p.a);p.loc=p.holes.map(h=>{const x=P[h][0]-p.x,y=P[h][1]-p.y;return[c*x+s*y,-s*x+c*y]});p.pins=new Set(p.holes);p.v=0;p.vy=0}
+ screws=new Set([3,4,5,6,7,8,9,10,11,12,13,14]);sel=-1;fly=null;moves=0;won=false}
+const toL=(p,x,y)=>{const c=Math.cos(p.a),s=Math.sin(p.a);x-=p.x;y-=p.y;return[c*x+s*y,-s*x+c*y]},toW=(p,l)=>{const c=Math.cos(p.a),s=Math.sin(p.a);return[p.x+c*l[0]-s*l[1],p.y+s*l[0]+c*l[1]]}
+const near=(p,x,y,r)=>{const l=toL(p,x,y);return Math.abs(l[0])<p.w/2+r&&Math.abs(l[1])<p.h/2+r}
+const lets=(p,h)=>!near(p,P[h][0],P[h][1],R*.6)||p.loc.some(l=>{const w=toW(p,l);return Math.hypot(w[0]-P[h][0],w[1]-P[h][1])<R*.35})
+function hits(p){for(const s of screws)if(!p.pins.has(s)&&near(p,P[s][0],P[s][1],R*.6))return true
+ const cs=q=>[[-1,-1],[1,-1],[1,1],[-1,1],[0,-1],[0,1],[-1,0],[1,0]].map(k=>toW(q,[k[0]*(q.w/2-3),k[1]*(q.h/2-3)]))
+ return plates.some(q=>q!=p&&q.c==p.c&&q.pins.size&&(cs(p).some(k=>near(q,k[0],k[1],-2))||cs(q).some(k=>near(p,k[0],k[1],-2))))}
+function physics(dt){for(const p of plates){if(p.pins.size==0){p.vy+=2600*dt;p.y+=p.vy*dt;p.a+=.6*dt;continue}
+ if(p.pins.size>1){p.v=0;continue}
+ const h=[...p.pins][0],dx=p.x-P[h][0],dy=p.y-P[h][1],L=Math.max(Math.hypot(dx,dy),25);p.v+=(dx/L*20-1.2*p.v)*dt
+ const o=[p.a,p.x,p.y],d=p.v*dt,c=Math.cos(d),s=Math.sin(d),was=hits(p);p.a+=d;p.x=P[h][0]+c*dx-s*dy;p.y=P[h][1]+s*dx+c*dy
+ if(!was&&hits(p)){[p.a,p.x,p.y]=o;p.v*=-.2}}
+ plates=plates.filter(p=>p.y<1500);if(!plates.length&&!won){won=true;document.title='WON '+moves+' '+t.toFixed(1);console.log(document.title)}}
+let t=0,left=115
+function tap(x,y){let b=-1,d=R*1.4;P.forEach((h,i)=>{const e=Math.hypot(h[0]-x,h[1]-y);if(e<d){d=e;b=i}});if(b<0)return
+ if(screws.has(b)){sel=sel==b?-1:b;return}
+ if(sel<0||!plates.every(p=>lets(p,b)))return
+ const f=sel;sel=-1;moves++;screws.delete(f);for(const p of plates){const into=near(p,P[b][0],P[b][1],0);p.pins.delete(f);if(into&&p.pins.size)p.pins.add(b)}
+ screws.add(b);fly={h:b,t:.17}}
+const cv=document.getElementById('c'),g=cv.getContext('2d',{willReadFrequently:true});let S
+function size(){cv.width=innerWidth*devicePixelRatio;cv.height=innerHeight*devicePixelRatio;cv.style.width=innerWidth+'px';S=cv.width/576};onresize=size;size()
+const disc=(x,y,s)=>{g.fillStyle=s?'#a8a8e0':'#a2abde';g.beginPath();g.arc(x,y,s?R+1:13,0,7);g.fill();if(s){g.strokeStyle='#6c6daa';g.lineWidth=5;g.lineCap='round';g.beginPath();g.moveTo(x-6,y);g.lineTo(x+6,y);g.moveTo(x,y-6);g.lineTo(x,y+6);g.stroke()}}
+function draw(){g.setTransform(S,0,0,S,0,0);let k=g.createLinearGradient(0,0,0,1280);k.addColorStop(0,'#4880ff');k.addColorStop(1,'#5acdff');g.fillStyle=k;g.fillRect(0,0,576,1400)
+ const rr=(x,y,w,h,r)=>{g.beginPath();g.roundRect(x,y,w,h,r)};g.fillStyle='#9655eb';rr(10,300,556,673,70);g.fill();k=g.createLinearGradient(0,320,0,940);k.addColorStop(0,'#fffbe8');k.addColorStop(1,'#f8ebb2');g.fillStyle=k;rr(29,320,518,620,60);g.fill()
+ g.fillStyle='#fff';g.font='bold 34px sans-serif';g.fillText((won?'WON ':'')+(left-t).toFixed(1)+'s  '+moves+' moves  '+plates.length+' plates',60,240)
+ for(const h of P)disc(h[0],h[1],false)
+ for(const c of Z)for(const p of plates)if(p.c==c){g.save();g.translate(p.x,p.y);g.rotate(p.a);g.fillStyle=COL[c];g.beginPath();g.roundRect(-p.w/2,-p.h/2,p.w,p.h,10);for(const l of p.loc){g.moveTo(l[0]+12.5,l[1]);g.arc(l[0],l[1],12.5,0,7,true)}g.fill('evenodd');g.lineWidth=2;g.strokeStyle='rgba(0,0,0,.18)';g.stroke();g.restore()}
+ for(const s of screws)if(!(fly&&fly.h==s))disc(P[s][0],P[s][1]-(s==sel?14:0),true)}
+let l=0;function loop(n){const dt=Math.min((n-l)/1000,.05);l=n;if(!won&&plates.length)t+=dt;if(fly&&(fly.t-=dt)<0)fly=null;for(let i=0;i<4;i++)physics(dt/4);draw();}
+cv.onpointerdown=e=>tap(e.clientX*devicePixelRatio/S,e.clientY*devicePixelRatio/S)
+reset();setInterval(()=>loop(performance.now()),16)
+</script>

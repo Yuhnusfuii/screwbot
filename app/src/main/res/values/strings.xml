@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Screw Bot</string>
+    <string name="accessibility_label">Screw Bot</string>
+    <string name="accessibility_description">Chụp màn hình và chạm để tự giải game vặn ốc vít. / Takes screenshots and taps to solve screw puzzles. Only active when you press Auto or 1.</string>
+    <string name="permissions_title">Quyền / Permissions</string>
+    <string name="overlay_permission">Hiển thị trên ứng dụng khác / Overlay</string>
+    <string name="accessibility_permission">Dịch vụ trợ năng / Accessibility service</string>
+    <string name="grant">Cấp quyền / Grant</string>
+    <string name="open_settings">Mở cài đặt / Open settings</string>
+    <string name="settings_title">Cài đặt / Settings</string>
+    <string name="tap_gap">Nghỉ giữa chạm vít và chạm lỗ / Pause between screw and hole</string>
+    <string name="test_title">Thử trên ảnh chụp / Test on screenshot</string>
+    <string name="test_hint">Chọn một ảnh chụp màn hình game để xem bot nhận diện vít, lỗ và thanh. / Pick a screenshot of the game to see what the bot detects.</string>
+    <string name="pick_screenshot">Chọn ảnh / Pick screenshot</string>
+    <string name="bot_title">Bot nổi / Floating bot</string>
+    <string name="start_bot">Bật bot nổi / Start floating bot</string>
+    <string name="stop_bot">Tắt bot / Stop bot</string>
+    <string name="bot_hint">Mở game, vào level rồi bấm ▶ Auto. Hết level bot tự chờ level sau. Có lỗi thì bấm 📷 để lưu ảnh và nhật ký. / Open the game, start a level, press ▶ Auto. The bot waits for the next level by itself. Press 📷 to save a report.</string>
+    <string name="update_title">Cập nhật / Updates</string>
+    <string name="current_version">Phiên bản hiện tại / Current version: v%1$s</string>
+    <string name="check_update">Kiểm tra cập nhật / Check for updates</string>
+    <string name="checking_update">Đang kiểm tra… / Checking…</string>
+    <string name="up_to_date">✅ Đã là bản mới nhất / Up to date (v%1$s)</string>
+    <string name="update_check_failed">⚠ Không kiểm tra được cập nhật / Could not check for updates</string>
+    <string name="update_available">🆕 Có bản mới / Update available: %1$s</string>
+    <string name="update_dialog_title">Có bản mới %1$s / New version %1$s</string>
+    <string name="update_no_notes">(Không có ghi chú / No release notes)</string>
+    <string name="download_install">Tải &amp; Cài đặt / Download &amp; Install</string>
+    <string name="open_release_page">Mở trang phát hành / Open release page</string>
+    <string name="later">Để sau / Later</string>
+    <string name="cancel">Hủy / Cancel</string>
+    <string name="downloading">Đang tải… / Downloading… %1$d%%</string>
+    <string name="download_failed">❌ Tải thất bại / Download failed</string>
+    <string name="allow_unknown_apps">Hãy cho phép \"Cài ứng dụng không rõ nguồn gốc\" rồi quay lại / Allow \"Install unknown apps\", then come back</string>
+    <string name="tap_gap_hint">Nhỏ hơn = nhanh hơn. Nếu game hay bỏ lỡ lần chạm thì tăng lên. / Smaller = faster. Increase it if the game misses taps.</string>
+</resources>
