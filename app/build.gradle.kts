@@ -11,11 +11,13 @@ android {
         applicationId = "com.screwbot.app"
         minSdk = 30
         targetSdk = 36
-        versionCode = 2
-        versionName = "1.0.1"
+        versionCode = 3
+        versionName = "1.1.0"
     }
 
     buildTypes {
+        // this is what gets released (signed with the debug key); debuggable apps think several times slower
+        debug { isDebuggable = false }
         release {
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))

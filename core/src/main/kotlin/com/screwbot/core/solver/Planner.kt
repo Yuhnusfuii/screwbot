@@ -28,7 +28,7 @@ class Planner(
         val timeMs: Long,
     )
 
-    private class Node(val s: Physics.State, val g: Float, val f: Float, val held: Int, val plates: Int, val parent: Node?, val move: Move?, val order: Int)
+    private class Node(val s: Physics.State, val g: Float, val f: Float, val held: Int, val plates: Int, val parent: Node?, val move: Move?, val order: Int, val trap: Float = 0f)
 
     private val goalPlates = level.plates.indices.filter { physics.unresolved and bit(it) == 0L }
 
@@ -39,13 +39,16 @@ class Planner(
         return u
     }
 
+    /** Screws to move at least: a plate that lies on something needs one more. */
+    private fun todo(s: Physics.State) = java.lang.Long.bitCount(held(s)) + goalPlates.count { physics.isCaught(s, it) }
+
     fun solve(budgetMs: Long = 600, now: () -> Long = { System.nanoTime() / 1_000_000 }): Plan {
         val t0 = now()
         var count = 0
         var polled = 0
         val queue = PriorityQueue<Node>(compareBy<Node> { it.f }.thenByDescending { it.order })
         val seen = HashSet<Long>()
-        val root = Node(physics.start, 0f, 0f, java.lang.Long.bitCount(held(physics.start)), goalPlates.size, null, null, 0)
+        val root = Node(physics.start, 0f, 0f, todo(physics.start), goalPlates.size, null, null, 0)
         var best = root
         var other: Node? = null // to try something new when no progress is possible
         var otherRoom = -1
@@ -65,14 +68,21 @@ class Planner(
                 if (!seen.add(key(s))) continue
                 count++
                 val plates = goalPlates.count { s.poses[it] != null }
-                val held = java.lang.Long.bitCount(held(s))
+                val held = todo(s)
                 var g = n.g + 1f + cost(n.s, m)
                 if (s.occupied in visited) g += 4f
+                if (physics.risky(n.s, s)) g += CATCH
                 if (n.parent == null && visible and bit(m.to) == 0L) g += 1.5f
                 // hidden plates may get in the way of holes, so don't use up all of them
-                if (plates > 0) when (java.lang.Long.bitCount(physics.open(s))) { 0 -> g += 2f * ROOM; 1 -> g += 0.7f * ROOM; 2 -> g += 0.2f * ROOM }
+                var trap = 0f
+                if (plates > 0) {
+                    val open = physics.open(s)
+                    when (java.lang.Long.bitCount(open)) { 0 -> g += 2f * ROOM; 1 -> g += 0.7f * ROOM; 2 -> g += 0.2f * ROOM }
+                    // and don't rely on guesses about loose plates alone
+                    when (java.lang.Long.bitCount(physics.certain(s, open))) { 0 -> { g += RISK; trap = if (open == 0L) NO_WAY_OUT else 0.3f * NO_WAY_OUT }; 1 -> g += 0.3f * RISK }
+                }
                 val loose = goalPlates.count { physics.isLoose(s, it) }
-                queue.add(Node(s, g, g + WEIGHT * held + PER_PLATE * plates + 0.15f * loose, held, plates, n, m, count))
+                queue.add(Node(s, g, g + WEIGHT * held + PER_PLATE * plates + LOOSE * loose, held, plates, n, m, count, trap))
             }
         }
         val moves = ArrayList<Move>(); val states = ArrayList<Physics.State>()
@@ -83,8 +93,9 @@ class Planner(
 
     private fun better(a: Node, b: Node): Boolean {
         if (a === b || a.move == null) return false
-        if (a.plates != b.plates) return a.plates < b.plates
-        if (a.held != b.held) return a.held < b.held
+        // getting rid of a plate isn't worth it if that uses up the last hole
+        val x = a.plates + a.held + a.trap; val y = b.plates + b.held + b.trap
+        if (x != y) return x < y
         return a.g < b.g
     }
 
@@ -125,7 +136,7 @@ class Planner(
         var k = s.occupied * -7046029254386353131L
         for (p in s.poses.indices) {
             val pose = s.poses[p]
-            k = (k xor (if (pose == null) 97L else 1000L + Math.round(pose.a * 14))) * 1099511628211L
+            k = (k xor (if (pose == null) 97L else 1000L + Math.round(pose.a * 14) + (if (s.pins[p] == 0L) Math.round(pose.ty / 8) * 1000L else 0L))) * 1099511628211L
             k = k xor (k ushr 29)
         }
         return k
@@ -136,5 +147,13 @@ class Planner(
         private const val WEIGHT = 3f
         private const val PER_PLATE = 0.7f
         private const val ROOM = 0.5f
+        // Measured on levels 13 and 15 at several resolutions with lost taps, and on 40 random levels.
+        /** No hole is left that is free for sure. */
+        private const val RISK = 4f
+        /** The same, when choosing between incomplete plans. */
+        private const val NO_WAY_OUT = 12f
+        /** A falling plate may get caught. */
+        private const val CATCH = 0.4f
+        private const val LOOSE = 0.15f
     }
 }

@@ -45,6 +45,12 @@ class BotEngine(private val tuning: Tuning, private val ui: Ui, private val devi
     /** Boards where an earlier attempt at this level got stuck. */
     private val dead = HashSet<Long>()
     private val trail = ArrayList<Long>()
+    private var attempts = 0
+    /** How often there was nothing left to do since a move last worked. */
+    private var dry = 0
+    /** Fewest plates seen so far, and the number of moves when that was. */
+    private var fewest = Int.MAX_VALUE
+    private var fewestAt = 0
     /** Moves the game refused, and after how many moves that was. They are left alone for a while. */
     private val banned = HashMap<Move, Int>()
     private var startScrews = 0L
@@ -54,11 +60,18 @@ class BotEngine(private val tuning: Tuning, private val ui: Ui, private val devi
     private var planner: Planner? = null
     private var step = 0
     private var last: Move? = null
+    /** The last complete picture since the last tap. */
+    private var before: DetectedBoard? = null
     private var expected = 0L
+    /** The next picture has to show whether a plate has left the next hole. */
+    private var away = false
     private var odd = 0
+    private var waits = 0
     private var failures = 0
     /** Holes that didn't become free as predicted, and after how many moves that was. */
     private val mistrusted = HashMap<Int, Int>()
+    /** Holes that look free but were not accepted. */
+    private val refused = HashMap<Int, Int>()
     /** Grows when taps get lost, shrinks again when they work. */
     private var slow = 1f
     private var good = 0
@@ -72,12 +85,13 @@ class BotEngine(private val tuning: Tuning, private val ui: Ui, private val devi
 
     private suspend fun run(single: Boolean) {
         val dev = device() ?: return ui.status("⚠ Chưa bật trợ năng / Accessibility is off")
-        plan = null; last = null
+        plan = null; last = null; before = null; away = false
         var lastBoard = dev.now()
         var stuckSince = -1L
+        dry = 0
         var blocked = 0
         while (true) {
-            val full = plan == null
+            val full = plan == null || away
             val d = look(dev, full)
             if (d == null || full && d.plates.isEmpty()) {
                 plan = null; last = null
@@ -96,6 +110,7 @@ class BotEngine(private val tuning: Tuning, private val ui: Ui, private val devi
                 holes.read(d)
                 val seen = holes.read(again)
                 startScrews = seen.screws; screwCount = bitCount(seen.screws)
+                before = d
                 plan(again, seen)
                 if (!act(dev, again, seen, single)) continue
                 if (single) return
@@ -106,22 +121,48 @@ class BotEngine(private val tuning: Tuning, private val ui: Ui, private val devi
             if (last == null && seen.screws == startScrews && trail.size > 1) restarted()
             if (last != null && !worked(dev, d, seen)) continue
             if (plan == null || step >= plan!!.moves.size) {
+                away = false
                 if (!full) { plan = null; continue } // planning needs a complete picture
+                val n = d.plates.count { it.cells * it.mask.cell * it.mask.cell > 8 * d.r * d.r }
+                if (n < fewest) { fewest = n; fewestAt = done }
+                if (done - fewestAt > MAX_IDLE && !single) {
+                    ui.trace("$n plates since ${done - fewestAt} moves")
+                    remember(); fewest = Int.MAX_VALUE; plan = null
+                    return ui.status(STUCK)
+                }
+                // unclear what is going on: look twice to see what moves
+                val first = before
                 plan(d, seen)
+                before = d
+                if (!plan!!.complete && (first == null || !plan!!.progress && moved(first, d) && waits++ < MAX_WAITS)) { plan = null; continue }
+                waits = 0
             }
             val p = plan!!
             if (p.moves.isEmpty()) {
                 plan = null
                 if (stuckSince < 0) stuckSince = dev.now()
-                if (single || dev.now() - stuckSince > STUCK_MS) {
-                    dead.addAll(trail.takeLast(5))
-                    return ui.status("🧩 Bí nước – chơi lại màn rồi bấm Auto, bot sẽ thử cách khác / Stuck – restart the level and press Auto, the bot tries another way")
+                ui.trace("no move: ${seen.open.toString(2)} open")
+                if (single || dev.now() - stuckSince > STUCK_MS || dry > MAX_DRY) {
+                    remember()
+                    return ui.status(STUCK)
                 }
-                mistrusted.clear(); banned.clear()
+                dry++
+                mistrusted.clear(); banned.clear(); refused.clear()
                 ui.status("⏳ Chờ thanh ngừng đung đưa… / Waiting for plates to settle…")
                 dev.pause(350)
                 continue
             }
+            if (!single && !full && leaves(p, step)) { away = true; continue }
+            if (full && away && stillThere(p, d)) {
+                // the plate that should have swung away takes its time
+                away = false
+                val first = before
+                before = d
+                // it hasn't moved between two pictures: something else holds it
+                if (++blocked < 9 && (first == null || moved(first, d))) { ui.trace("waiting for hole ${p.moves[step].to}"); dev.pause(60); continue }
+                blocked = 0; plan = null; continue
+            }
+            away = false
             if (act(dev, d, seen, single)) {
                 stuckSince = -1L; blocked = 0
                 if (single) return
@@ -137,7 +178,7 @@ class BotEngine(private val tuning: Tuning, private val ui: Ui, private val devi
         val m = last!!
         if (seen.screws == expected) {
             if (++good > 1) slow = maxOf(1f, slow * 0.8f)
-            last = null; odd = 0
+            last = null; odd = 0; dry = 0
             return true
         }
         odd++
@@ -145,10 +186,10 @@ class BotEngine(private val tuning: Tuning, private val ui: Ui, private val devi
         if (odd == 1) { dev.pause(100); return false } // still in the air?
         good = 0
         slow = minOf(slow * 1.25f, 2f)
-        if (bitCount(seen.screws) < screwCount && seen.screws and bit(m.from) == 0L && seen.screws and bit(m.to) == 0L && odd <= 4) {
+        if (bitCount(seen.screws) < screwCount && seen.screws and bit(m.from) == 0L && seen.screws and bit(m.to) == 0L && odd <= 5) {
             // the screw is lifted but was not put down: once more, then put it back
             val target = if (seen.open and bit(m.to) != 0L && odd == 2) m.to else m.from
-            if (target == m.from) banned[m] = done
+            if (target == m.from) { banned[m] = done; refused[m.to] = done }
             taps(dev) { dev.tap(holes.x(target) * d.scale, holes.y(target) * d.scale) }
             dev.pause((SETTLE_MS * slow).toLong())
             return false
@@ -187,7 +228,7 @@ class BotEngine(private val tuning: Tuning, private val ui: Ui, private val devi
     private fun bitCount(m: Long) = java.lang.Long.bitCount(m)
 
     /** Plates left after [k] moves, without those of which only a corner is known. */
-    private fun plates(p: Planner.Plan, k: Int) = p.states[k].poses.indices.count { p.states[k].poses[it] != null && p.states[0].resting and bit(it) == 0L }
+    private fun plates(p: Planner.Plan, k: Int) = p.states[k].poses.indices.count { p.states[k].poses[it] != null && planner!!.physics.unresolved and bit(it) == 0L }
 
     private suspend fun look(dev: Device, full: Boolean): DetectedBoard? {
         ui.beforeCapture()
@@ -196,6 +237,7 @@ class BotEngine(private val tuning: Tuning, private val ui: Ui, private val devi
     }
 
     private suspend fun taps(dev: Device, block: suspend () -> Unit) {
+        before = null
         ui.beforeTaps()
         try { block() } finally { ui.afterTaps() }
     }
@@ -204,21 +246,54 @@ class BotEngine(private val tuning: Tuning, private val ui: Ui, private val devi
         b.discs.any { it.screw == p.screw && Math.abs(it.x - p.x) < 0.2f * a.r && Math.abs(it.y - p.y) < 0.2f * a.r }
     }
 
+    /**
+     * Is the next hole one that a plate should have swung away from in the meantime? If one of the plate's own holes is
+     * in line with it, it looks free all the time.
+     */
+    private fun leaves(p: Planner.Plan, k: Int): Boolean {
+        if (k == 0) return false
+        val u = bit(p.moves[k].to); val ph = planner!!.physics
+        return p.states[0].poses.indices.any { i -> ph.covers(p.states[k - 1], i, u) && !ph.covers(p.states[k], i, u) && p.states[k].poses[i] != null }
+    }
+
+    private fun stillThere(p: Planner.Plan, d: DetectedBoard): Boolean {
+        val h = p.moves[step].to; val ph = planner!!.physics
+        val colors = p.states[0].poses.indices.filter { ph.covers(p.states[step - 1], it, bit(h)) && !ph.covers(p.states[step], it, bit(h)) }.map { ph.color(it) }
+        return d.plates.any { it.color in colors && it.mask.contains(holes.x(h), holes.y(h)) }
+    }
+
+    /** Is a plate still on its way? */
+    private fun moved(a: DetectedBoard, b: DetectedBoard) = b.plates.any { p ->
+        p.cells * p.mask.cell * p.mask.cell > 8 * b.r * b.r && a.plates.none { it.color == p.color && Math.abs(it.comX - p.comX) + Math.abs(it.comY - p.comY) < 0.25f * b.r }
+    }
+
     private fun newLevel() {
-        last = null; odd = 0; mistrusted.clear()
-        holes.reset(); visited.clear(); dead.clear(); trail.clear(); banned.clear(); mistrusted.clear(); plan = null; done = 0
+        last = null; odd = 0; attempts = 0; fewest = Int.MAX_VALUE; fewestAt = 0
+        holes.reset(); visited.clear(); dead.clear(); trail.clear(); banned.clear(); mistrusted.clear(); refused.clear(); plan = null; done = 0
+    }
+
+    /** This attempt went wrong: the next ones leave its way earlier and earlier. */
+    private fun remember() {
+        if (trail.size < 2) return
+        attempts++
+        fewest = Int.MAX_VALUE; fewestAt = 0
+        dead.addAll(trail.drop(1).takeLast(2 + 3 * attempts))
+        trail.clear()
     }
 
     /** Same level from the beginning: stay away from where it went wrong. */
     private fun restarted() {
-        visited.clear(); trail.clear(); banned.clear(); mistrusted.clear(); plan = null; done = 0
+        remember()
+        visited.clear(); trail.clear(); banned.clear(); mistrusted.clear(); refused.clear(); plan = null; done = 0
     }
 
     private fun plan(d: DetectedBoard, seen: LevelBuilder.Seen) {
-        val level = holes.level(d, seen, mistrusted.filterValues { done - it < MISTRUST_MOVES }.keys.fold(0L) { m, h -> m or bit(h) })
-        val pl = Planner(level, visited + dead, banned.filterValues { done - it < BAN_MOVES }.keys, seen.open)
+        val level = holes.level(d, seen, mistrusted.filterValues { done - it < MISTRUST_MOVES }.keys.fold(0L) { m, h -> m or bit(h) }, before,
+            refused.filterValues { done - it < REFUSED_MOVES }.keys.fold(0L) { m, h -> m or bit(h) })
+        val pl = Planner(level, visited + dead, banned.filterValues { done - it < BAN_MOVES }.keys, seen.open and level.closed.inv())
         planner = pl
-        plan = pl.solve(PLAN_BUDGET_MS)
+        // the clock of a level starts with the first move, so there is time to think before it
+        plan = pl.solve(if (seen.screws == startScrews && trail.size <= 1) FIRST_BUDGET_MS else PLAN_BUDGET_MS)
         step = 0
         ui.trace("plan ${plan!!.moves.size} complete=${plan!!.complete} progress=${plan!!.progress} ${plan!!.explored} nodes ${plan!!.timeMs}ms plates ${d.plates.map { BoardDetector.colorName(it.color) }}")
         if (trail.isEmpty()) trail.add(seen.screws)
@@ -256,12 +331,18 @@ class BotEngine(private val tuning: Tuning, private val ui: Ui, private val devi
         private const val MOVE_GAP_MS = 130L
         /** A screw flies for ~170 ms. */
         private const val SETTLE_MS = 260L
-        private const val PLAN_BUDGET_MS = 500L
+        private const val PLAN_BUDGET_MS = 1_200L
+        private const val FIRST_BUDGET_MS = 5_000L
         private const val MAX_BATCH = 4
         private const val BAN_MOVES = 8
         private const val MISTRUST_MOVES = 4
+        private const val REFUSED_MOVES = 8
         private const val WAIT_MS = 500L
         private const val IDLE_LIMIT_MS = 120_000L
-        private const val STUCK_MS = 6_000L
+        private const val STUCK_MS = 1_500L
+        private const val MAX_WAITS = 6
+        private const val MAX_IDLE = 14
+        private const val STUCK = "🧩 Bí nước – chơi lại màn rồi bấm Auto, bot sẽ thử cách khác / Stuck – restart the level and press Auto, the bot tries another way"
+        private const val MAX_DRY = 3
     }
 }

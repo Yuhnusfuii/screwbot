@@ -1,6 +1,9 @@
 package com.screwbot.core.vision
 
 import com.screwbot.core.solver.Level
+import com.screwbot.core.solver.Mask
+import com.screwbot.core.solver.Physics
+import com.screwbot.core.solver.Plate
 
 /**
  * Remembers where the holes of a level are, also while plates cover them, and turns screenshots into [Level]s.
@@ -26,7 +29,7 @@ class LevelBuilder {
         return known >= 0.7f * d.discs.size
     }
 
-    fun reset() { xs.clear(); ys.clear(); panel = null; candidates = emptyList() }
+    fun reset() { xs.clear(); ys.clear(); panel = null; candidates = emptyList(); hidden.clear() }
 
     private fun find(d: Disc, r: Float): Int {
         for (i in xs.indices) if (Level.hypot(xs[i] - d.x, ys[i] - d.y) < 0.6f * r) return i
@@ -42,8 +45,8 @@ class LevelBuilder {
         for (disc in d.discs) {
             var i = find(disc, d.r)
             if (i < 0) {
-                // a hole can't overlap another one: this is a screw on its way
-                if (xs.size >= Level.MAX_HOLES || xs.indices.any { Level.hypot(xs[it] - disc.x, ys[it] - disc.y) < 1.5f * d.r }) continue
+                // a hole can't overlap another one: this is a screw on its way, or one that was lifted
+                if (xs.size >= Level.MAX_HOLES || xs.indices.any { Level.hypot(xs[it] - disc.x, ys[it] - disc.y) < 2.1f * d.r }) continue
                 if (!first && candidates.none { Level.hypot(it.x - disc.x, it.y - disc.y) < 0.2f * d.r }) { unknown.add(disc); continue }
                 i = xs.size; xs.add(disc.x); ys.add(disc.y)
             }
@@ -55,10 +58,18 @@ class LevelBuilder {
 
     class Seen(val screws: Long, val open: Long)
 
-    /** @param mistrusted holes that are not used unless they are visible */
-    fun level(d: DetectedBoard, seen: Seen, mistrusted: Long = 0L): Level {
+    /** A hole of a plate below other plates, found by [hiddenPins]. The other values tell the plate. */
+    private class Hidden(val color: Int, val x: Float, val y: Float, val cells: Int, val hole: Int)
+    private val hidden = ArrayList<Hidden>()
+
+    /**
+     * @param mistrusted holes that are not used unless they are visible
+     * @param refused holes the game doesn't accept, whatever they look like
+     * @param before a picture taken before [d] with no move in between: plates that are at the same place in both lie still
+     */
+    fun level(d: DetectedBoard, seen: Seen, mistrusted: Long = 0L, before: DetectedBoard? = null, refused: Long = 0L): Level {
         val n = xs.size
-        var closed = mistrusted and (seen.screws or seen.open).inv()
+        var closed = mistrusted and (seen.screws or seen.open).inv() or refused
         for (h in 0 until n) {
             val b = 1L shl h
             if ((seen.screws or seen.open) and b != 0L) continue
@@ -67,10 +78,100 @@ class LevelBuilder {
         for (h in 0 until n) if (seen.open and (1L shl h) != 0L) for (p in d.plates) {
             if (touches(p, h, d.r) && p.holes.none { Level.hypot(it[0] - xs[h], it[1] - ys[h]) < 0.3f * d.r }) p.holes.add(floatArrayOf(xs[h], ys[h]))
         }
-        return Level(xs.toFloatArray(), ys.toFloatArray(), d.r, seen.screws, d.plates, closed)
+        val plates = d.plates.toMutableList()
+        var still = 0L
+        if (before != null) d.plates.forEachIndexed { k, p -> if (isStill(p, before, d.r)) still = still or (1L shl k) }
+        fun result(still: Long) = Level(xs.toFloatArray(), ys.toFloatArray(), d.r, seen.screws, plates, closed, still)
+        for ((k, p) in d.plates.withIndex()) for (e in hidden) if (e.isPart(p, d.r)) extend(plates, k, e.hole, d)
+        if (before != null) hiddenPins(d, seen, still, plates) { result(0L) }
+        return result(still)
     }
 
-    private fun touches(p: com.screwbot.core.solver.Plate, h: Int, r: Float): Boolean {
+    private fun Hidden.isPart(p: Plate, r: Float) = color == p.color && Level.hypot(x - p.comX, y - p.comY) < 0.25f * r && Math.abs(cells - p.cells) < 0.08f * cells + 6
+
+    /**
+     * A plate that would have to swing or fall with the screws seen in it but lies still is held by more screws:
+     * those next to it that are below other plates.
+     */
+    private fun hiddenPins(d: DetectedBoard, seen: Seen, still: Long, plates: MutableList<Plate>, level: () -> Level) {
+        for (round in 0 until 3) {
+            val l = level()
+            val ph = Physics(l)
+            var changed = false
+            for (k in plates.indices) {
+                val moves = ph.unresolved and Physics.bit(k) != 0L || ph.start.poses[k].let { it == null || Math.abs(it.a) > 0.15f }
+                if (still and Physics.bit(k) == 0L || !moves) continue
+                val near = Physics.bits(seen.screws).filter { ph.start.pins[k] and Physics.bit(it) == 0L }.map { it to gap(plates, k, it, d) }.filter { it.second < 5 * d.r }.sortedBy { it.second }
+                for ((n, c) in near.withIndex()) {
+                    // all that are right at its edge, otherwise the nearest one
+                    if (n > 0 && c.second > 1.5f * d.r) break
+                    val o = d.plates[k]
+                    if (extend(plates, k, c.first, d)) { hidden.add(Hidden(o.color, o.comX, o.comY, o.cells, c.first)); changed = true }
+                }
+            }
+            if (!changed) break
+        }
+    }
+
+    private fun isStill(p: Plate, before: DetectedBoard, r: Float) =
+        before.plates.any { it.color == p.color && Level.hypot(it.comX - p.comX, it.comY - p.comY) < 0.12f * r && Math.abs(it.cells - p.cells) < 0.05f * p.cells + 6 }
+
+    private fun coveredBy(plates: List<Plate>, k: Int, x: Float, y: Float): Boolean {
+        var other = false
+        for (q in plates.indices) if (q != k && plates[q].mask.contains(x, y)) { if (plates[q].color == plates[k].color) return false; other = true }
+        return other
+    }
+
+    /** Distance from the visible part of plate [k] to hole [h], or a huge value if the plate can't reach it unseen. */
+    private fun gap(plates: List<Plate>, k: Int, h: Int, d: DetectedBoard): Float {
+        val no = 1e9f
+        val p = plates[k]
+        if (p.mask.contains(xs[h], ys[h])) return no
+        for (i in 0 until 8) {
+            val a = i * Math.PI / 4
+            val x = xs[h] + 0.9f * d.r * Math.cos(a).toFloat(); val y = ys[h] + 0.9f * d.r * Math.sin(a).toFloat()
+            if (!coveredBy(plates, k, x, y) && !p.mask.contains(x, y)) return no
+        }
+        val (ex, ey) = nearest(p, h)
+        val dist = Level.hypot(ex - xs[h], ey - ys[h])
+        var bad = 0
+        val n = (dist / 2).toInt()
+        for (i in 1 until n) {
+            val x = ex + (xs[h] - ex) * i / n; val y = ey + (ys[h] - ey) * i / n
+            if (!p.mask.contains(x, y) && !coveredBy(plates, k, x, y)) bad++
+        }
+        return if (bad > 3) no else dist
+    }
+
+    private fun nearest(p: Plate, h: Int): Pair<Float, Float> {
+        var best = 1e9f; var bx = 0f; var by = 0f
+        val o = p.outline
+        for (i in o.indices step 2) { val q = Level.hypot(o[i] - xs[h], o[i + 1] - ys[h]); if (q < best) { best = q; bx = o[i]; by = o[i + 1] } }
+        return bx to by
+    }
+
+    /** Lets plate [k] go on below other plates up to hole [h]. */
+    private fun extend(plates: MutableList<Plate>, k: Int, h: Int, d: DetectedBoard): Boolean {
+        val p = plates[k]; val m = p.mask
+        if (m.contains(xs[h], ys[h])) return false
+        val (ex, ey) = nearest(p, h)
+        val dx = xs[h] - ex; val dy = ys[h] - ey; val len = maxOf(dx * dx + dy * dy, 1f)
+        val wide = 1.5f * d.r
+        val i0 = minOf(0, ((xs[h] - wide - m.x0) / m.cell).toInt() - 1); val j0 = minOf(0, ((ys[h] - wide - m.y0) / m.cell).toInt() - 1)
+        val i1 = maxOf(m.w, ((xs[h] + wide - m.x0) / m.cell).toInt() + 2); val j1 = maxOf(m.h, ((ys[h] + wide - m.y0) / m.cell).toInt() + 2)
+        val w = i1 - i0; val n = j1 - j0
+        val bits = BooleanArray(w * n) { c ->
+            val i = c % w + i0; val j = c / w + j0
+            if (m.at(i, j)) return@BooleanArray true
+            val x = m.x0 + (i + .5f) * m.cell; val y = m.y0 + (j + .5f) * m.cell
+            val t = (((x - ex) * dx + (y - ey) * dy) / len).coerceIn(0f, 1f)
+            Level.hypot(x - ex - t * dx, y - ey - t * dy) < wide && (coveredBy(plates, k, x, y) || Level.hypot(x - xs[h], y - ys[h]) < d.r)
+        }
+        plates[k] = Plate(p.color, Mask(m.x0 + i0 * m.cell, m.y0 + j0 * m.cell, m.cell, w, n, bits), p.holes + floatArrayOf(xs[h], ys[h]))
+        return true
+    }
+
+    private fun touches(p: Plate, h: Int, r: Float): Boolean {
         if (p.mask.contains(xs[h], ys[h])) return true
         for (k in 0 until 8) {
             val a = k * Math.PI / 4

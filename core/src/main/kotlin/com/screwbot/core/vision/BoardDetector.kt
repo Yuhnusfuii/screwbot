@@ -57,7 +57,8 @@ object BoardDetector {
         val r = discs.map { it.r }.sorted().let { it[it.size / 2] }
         // holes are a little smaller than screw heads; a hole that is partly covered can't be used
         val rs = discs.filter { it.screw }.map { it.r }.sorted().let { it[it.size / 2] }
-        val good = discs.filter { it.r > (if (it.screw) 0.8f else 0.74f) * rs }
+        // the hole in a plate is smaller than the one in the board behind it, but it is round when they are in line
+        val good = discs.filter { it.r > (if (it.screw) 0.8f else 0.74f) * rs || !it.screw && it.r > 0.55f * rs && isRound(img, it) }
         val plates = if (withPlates) findPlates(img, panel, cls, good, discs, r) else emptyList()
         return DetectedBoard(panel, scale, r, good, plates)
     }
@@ -170,6 +171,22 @@ object BoardDetector {
     }
 
     private fun near(x: Float, y: Float) = sqrt(x * x + y * y)
+
+    /** Is the hole [d] a full circle? If a plate covers a part of it, some side is shorter. */
+    private fun isRound(img: PixelImage, d: Disc): Boolean {
+        var lo = 1e9f; var hi = 0f; var area = 0f
+        for (k in 0 until 24) {
+            var t = 0f
+            while (t < 2 * d.r + 4) {
+                val x = Math.round(d.x + (t + 0.5f) * COS[k]); val y = Math.round(d.y + (t + 0.5f) * SIN[k])
+                if (x !in 0 until img.width || y !in 0 until img.height || classify(img.pixels[y * img.width + x]) != DISC) break
+                t += 0.5f
+            }
+            if (t < lo) lo = t; if (t > hi) hi = t
+            area += t * t / 24
+        }
+        return lo > 0.68f * hi && lo > 0.5f * d.r && area > 0.74f * hi * hi
+    }
 
     private fun ringShare(on: BooleanArray, w: Int, h: Int, cx: Float, cy: Float, r: Float): Float {
         var n = 0

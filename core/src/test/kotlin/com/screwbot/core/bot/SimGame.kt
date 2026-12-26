@@ -2,12 +2,8 @@ package com.screwbot.core.bot
 
 import com.screwbot.core.solver.Level
 import com.screwbot.core.solver.Mask
-import com.screwbot.core.solver.Move
-import com.screwbot.core.solver.Physics
 import com.screwbot.core.solver.Physics.Companion.bit
-import com.screwbot.core.solver.Physics.Companion.bits
 import com.screwbot.core.solver.Plate
-import com.screwbot.core.solver.Pose
 import com.screwbot.core.vision.PixelImage
 import com.screwbot.core.vision.Screens
 import java.awt.BasicStroke
@@ -21,14 +17,14 @@ import java.awt.geom.Ellipse2D
 import java.awt.geom.RoundRectangle2D
 import java.awt.image.BufferedImage
 import kotlin.math.PI
-import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
-import kotlin.math.exp
 import kotlin.math.hypot
 
 /** A plate as designed: a bar or block with round corners, turned by [angle], with holes at board holes [through]. */
-class Bar(val color: Int, val cx: Float, val cy: Float, val w: Float, val h: Float, val angle: Float, val through: List<Int>)
+class Bar(val color: Int, val cx: Float, val cy: Float, val w: Float, val h: Float, val angle: Float, val through: List<Int>,
+    /** Other shapes than bars, around (0, 0). */
+    val outline: Area? = null)
 
 /**
  * The game as seen in the reference video, drawn like it, with a virtual clock. Coordinates are those of the
@@ -41,13 +37,13 @@ class SimGame(
     private val out: Int = 576,
     /** Every n-th tap gets lost. */
     private val loseTap: Int = 0,
+    /** Colors from the uppermost layer to the lowest one. */
+    private val layers: List<Int> = COLORS.indices.toList(),
 ) : BotEngine.Device {
     private val r = 14.5f
     val level: Level
-    private val physics: Physics
+    private val world: World
     private val shapes: List<Area>
-    var state: Physics.State; private set
-    private var before: Physics.State
     private var movedAt = -10_000L
     private var flying = -1
     private var selected = -1
@@ -60,7 +56,7 @@ class SimGame(
 
     init {
         shapes = bars.map { b ->
-            val a = Area(RoundRectangle2D.Float(-b.w / 2, -b.h / 2, b.w, b.h, 20f, 20f))
+            val a = b.outline?.let { Area(it) } ?: Area(RoundRectangle2D.Float(-b.w / 2, -b.h / 2, b.w, b.h, 20f, 20f))
             a.transform(AffineTransform.getRotateInstance(b.angle.toDouble()))
             a.transform(AffineTransform.getTranslateInstance(b.cx.toDouble(), b.cy.toDouble()))
             a
@@ -72,65 +68,50 @@ class SimGame(
             Plate(bars[k].color, Mask(bb.x.toFloat(), bb.y.toFloat(), 2f, w, h, bits), bars[k].through.map { holes[it] })
         }
         level = Level(FloatArray(holes.size) { holes[it][0] }, FloatArray(holes.size) { holes[it][1] }, r, screws.fold(0L) { m, i -> m or bit(i) }, plates)
-        physics = Physics(level)
-        state = physics.start; before = state
+        world = World(level.xs, level.ys, r, plates, bars.map { it.through }, screws)
+        world.advance(3000)
     }
 
-    val platesLeft get() = state.poses.count { it != null }
+    val platesLeft get() = world.bodies.count { it.alive }
 
     override fun now() = clock
-    override suspend fun pause(ms: Long) { clock += ms }
+    override suspend fun pause(ms: Long) = pass(ms)
+
+    private fun pass(ms: Long) { clock += ms; world.advance(ms) }
 
     override suspend fun move(x1: Float, y1: Float, x2: Float, y2: Float, gapMs: Long): Boolean {
-        tap(x1, y1); clock += gapMs; tap(x2, y2); return true
+        tap(x1, y1); pass(gapMs); tap(x2, y2); return true
     }
 
     override suspend fun tap(x: Float, y: Float): Boolean {
-        clock += 45
+        pass(45)
         if (loseTap > 0 && ++taps % loseTap == 0) return true
         val f = 576f / out
         val h = holes.indices.minByOrNull { hypot(holes[it][0] - x * f, holes[it][1] - y * f) }!!
         if (hypot(holes[h][0] - x * f, holes[h][1] - y * f) > 1.3f * r) return true
-        if (state.occupied and bit(h) != 0L) { selected = if (selected == h) -1 else h; return true }
+        if (h in world.occupied) { selected = if (selected == h) -1 else h; return true }
         if (selected < 0) return true
-        val m = Move(selected, h)
-        // plates go on from where they are right now, also in the middle of a swing
-        val now = Physics.State(state.occupied, Array(bars.size) { p -> if (state.poses[p] == null) null else pose(p) }, state.pins, state.resting)
-        val s = if (visible(h)) physics.apply(now, m) else null
-        if (s == null) {
+        if (!visible(h)) {
             rejected++
-            if (System.getenv("SIM_DEBUG") != null) println("SIM $clock rejected $m visible=${visible(h)} blockers=" + bars.indices.filter { p -> pose(p)?.let { q -> shapes[p].intersects(q.invX(level.xs[h], level.ys[h]) - 9.0, q.invY(level.xs[h], level.ys[h]) - 9.0, 18.0, 18.0) } == true }.map { "$it pins ${bits(state.pins[it])} a ${pose(it)!!.a} -> ${state.poses[it]?.a}" })
+            if (System.getenv("SIM_DEBUG") != null) println("SIM $clock rejected $selected>$h by " + bars.indices.filter { p -> world.pose(p) != null && level.plates[p].field.at(world.pose(p)!!.invX(holes[h][0], holes[h][1]), world.pose(p)!!.invY(holes[h][0], holes[h][1])) > -9 }.map { p -> "$p " + bars[p].through.minOf { q -> world.pose(p)!!.let { hypot(it.x(holes[q][0], holes[q][1]) - holes[h][0], it.y(holes[q][0], holes[q][1]) - holes[h][1]) } } })
             return true
         }
-        before = now; state = s; movedAt = clock; flying = h; selected = -1; moves++
+        world.move(selected, h); movedAt = clock; flying = h; selected = -1; moves++
         return true
     }
 
     private fun visible(h: Int): Boolean = shapes.indices.none { p ->
         val pose = pose(p) ?: return@none false
         val x = pose.invX(level.xs[h], level.ys[h]); val y = pose.invY(level.xs[h], level.ys[h])
-        shapes[p].intersects(x - r * .6, y - r * .6, r * 1.2, r * 1.2) && bars[p].through.none { hypot(holes[it][0] - x, holes[it][1] - y) < r * .35 }
+        level.plates[p].field.at(x, y) > -0.7f * r && !world.inLine(p, h)
     }
 
-    /** Where plate [p] is now: plates swing for some seconds and fall for half a second. */
-    private fun pose(p: Int): Pose? {
-        val t = (clock - movedAt) / 1000f
-        val a = before.poses[p] ?: return null
-        val b = state.poses[p] ?: return if (t < 0.7f) Pose(a.a, a.tx, a.ty + 2600 * t * t) else null
-        if (abs(b.a - a.a) < 0.001f || t > 4) return b
-        val pivot = java.lang.Long.numberOfTrailingZeros(state.pins[p])
-        var d = (a.a - b.a) * exp(-t / 0.9f) * cos(2 * PI.toFloat() * t / 1.3f)
-        // resting on something: it can't go further
-        val com = level.plates[p]
-        val free = abs(atan2(b.x(com.comX, com.comY) - level.xs[pivot], b.y(com.comX, com.comY) - level.ys[pivot])) < 0.06f
-        if (!free) d = if (a.a > b.a) maxOf(d, 0f) else minOf(d, 0f)
-        return b.turned(d, level.xs[pivot], level.ys[pivot])
-    }
+    private fun pose(p: Int) = world.pose(p)
 
     override suspend fun screenshot(): PixelImage {
         // Android allows one every 333 ms
-        clock = maxOf(clock + 60, lastShot + 333); lastShot = clock; shots++
-        return Screens.of(draw()).also { clock += 60 }
+        pass(maxOf(60, lastShot + 333 - clock)); lastShot = clock; shots++
+        return Screens.of(draw()).also { pass(60) }
     }
 
     fun draw(): BufferedImage {
@@ -142,10 +123,10 @@ class SimGame(
         g.color = Color(150, 85, 235); g.fill(RoundRectangle2D.Float(10f, 300f, 556f, 673f, 140f, 140f))
         g.paint = GradientPaint(0f, 320f, Color(255, 251, 232), 0f, 940f, Color(248, 235, 178)); g.fill(RoundRectangle2D.Float(29f, 320f, 518f, 620f, 120f, 120f))
         for (h in holes.indices) disc(g, holes[h], false)
-        for (p in bars.indices.sortedBy { -bars[it].color }) {
+        for (p in bars.indices.sortedBy { -layers.indexOf(bars[it].color) }) {
             val pose = pose(p) ?: continue
             val a = Area(shapes[p])
-            for (h in bars[p].through) a.subtract(Area(Ellipse2D.Float(holes[h][0] - 12.5f, holes[h][1] - 12.5f, 25f, 25f)))
+            for (h in bars[p].through) a.subtract(Area(Ellipse2D.Float(holes[h][0] - 11.5f, holes[h][1] - 11.5f, 23f, 23f)))
             a.transform(AffineTransform(cos(pose.a).toDouble(), kotlin.math.sin(pose.a).toDouble(), -kotlin.math.sin(pose.a).toDouble(), cos(pose.a).toDouble(), pose.tx.toDouble(), pose.ty.toDouble()))
             val c = COLORS[bars[p].color]
             g.color = Color(0, 0, 0, 40); g.translate(0, 3); g.fill(a); g.translate(0, -3)
@@ -156,7 +137,7 @@ class SimGame(
             g.translate(0.0, 3.0); g.color = Color((c.red + 255) / 2, (c.green + 255) / 2, (c.blue + 255) / 2, 150); g.draw(a); g.translate(0.0, -3.0)
             g.clip = clip
         }
-        for (h in bits(state.occupied)) {
+        for (h in world.occupied) {
             if (h == flying && clock - movedAt < 170) continue
             if (h == selected) disc(g, floatArrayOf(holes[h][0], holes[h][1] - 14f), true) else disc(g, holes[h], true)
         }
@@ -235,6 +216,39 @@ class SimGame(
                 bar(1, 9, 13), bar(2, 3, 11, 7), bar(2, 4, 12, 9), bar(2, 6, 14, 10),
                 bar(3, 3, 6), bar(3, 11, 14), bar(5, 11, 6, 9),
             ), out, loseTap)
+        }
+
+        /** Level 15, from a video of the bot playing it. */
+        fun level15(out: Int = 576, loseTap: Int = 0): SimGame {
+            val h = listOf(185 to 462, 161 to 734, 379 to 735, 355 to 463, 270 to 463, 313 to 549, 226 to 549, 401 to 594, 139 to 594, 226 to 637, 313 to 637, 237 to 353, 303 to 353)
+                .map { floatArrayOf(it.first * 576f / 540, it.second * 576f / 540) }
+            fun bar(c: Int, a: Int, b: Int, extra: Float = 56f, th: List<Int> = listOf(a, b)) = (h[b][0] - h[a][0]).let { dx -> (h[b][1] - h[a][1]).let { dy ->
+                Bar(c, (h[a][0] + h[b][0]) / 2, (h[a][1] + h[b][1]) / 2, hypot(dx, dy) + extra, 46f, atan2(dy, dx), th) } }
+            /** Two crossing bars: from [top] to [foot], and from [inner] outwards. */
+            fun cross(top: Int, foot: Int, inner: Int, ox: Float, oy: Float): Bar {
+                val a = Area()
+                for (e in listOf(h[top] to h[foot], h[inner] to floatArrayOf(ox, oy))) {
+                    val dx = e.second[0] - e.first[0]; val dy = e.second[1] - e.first[1]
+                    val one = Area(RoundRectangle2D.Float(-hypot(dx, dy) / 2 - 26, -23f, hypot(dx, dy) + 52, 46f, 20f, 20f))
+                    one.transform(AffineTransform.getRotateInstance(atan2(dy, dx).toDouble()))
+                    one.transform(AffineTransform.getTranslateInstance((e.first[0] + e.second[0]) / 2.0, (e.first[1] + e.second[1]) / 2.0))
+                    a.add(one)
+                }
+                return Bar(3, 0f, 0f, 0f, 0f, 0f, listOf(top, foot, inner), a)
+            }
+            val star = java.awt.geom.GeneralPath()
+            for (k in 0 until 10) {
+                val q = if (k % 2 == 0) 78.0 else 46.0; val a = -PI / 2 + k * PI / 5
+                if (k == 0) star.moveTo(q * cos(a), q * kotlin.math.sin(a)) else star.lineTo(q * cos(a), q * kotlin.math.sin(a))
+            }
+            star.closePath()
+            val body = Area(star).also { it.add(Area(BasicStroke(16f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND).createStrokedShape(star))) }
+            return SimGame(h, (0..10).toList(), listOf(
+                bar(2, 6, 10), bar(0, 5, 9), bar(6, 0, 6), bar(6, 3, 5), bar(6, 9, 10, 100f), bar(6, 1, 2, 100f),
+                cross(0, 8, 6, 97f, 507f), cross(3, 7, 5, 479f, 507f),
+                bar(5, 6, 5), bar(5, 9, 1), bar(5, 10, 2), bar(1, 0, 3, 90f, listOf(0, 4, 3)),
+                Bar(1, 288f, 703f, 0f, 0f, 0f, listOf(9, 10), body),
+            ), out, loseTap, layers = listOf(2, 0, 6, 3, 5, 1, 4, 7))
         }
     }
 }

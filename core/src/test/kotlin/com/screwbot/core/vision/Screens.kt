@@ -9,6 +9,9 @@ import javax.imageio.ImageIO
 object Screens {
     fun frame(n: Int): PixelImage = of(ImageIO.read(javaClass.getResource("/frames/f%04d.jpg".format(n))))
 
+    /** Frame of a video of the bot at work. */
+    fun real(name: String): PixelImage = of(ImageIO.read(javaClass.getResource("/frames/$name.jpg")))
+
     /** `tools/fake-game.html` on an emulator. */
     fun web(): PixelImage = of(ImageIO.read(javaClass.getResource("/frames/web_level13.png")))
 
