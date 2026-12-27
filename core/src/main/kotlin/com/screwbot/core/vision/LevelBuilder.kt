@@ -188,7 +188,7 @@ class LevelBuilder {
             val t = (((x - ex) * dx + (y - ey) * dy) / len).coerceIn(0f, 1f)
             Level.hypot(x - ex - t * dx, y - ey - t * dy) < wide && (coveredBy(plates, k, x, y) || Level.hypot(x - xs[h], y - ys[h]) < d.r)
         }
-        plates[k] = Plate(p.color, Mask(m.x0 + i0 * m.cell, m.y0 + j0 * m.cell, m.cell, w, n, bits), p.holes + floatArrayOf(xs[h], ys[h]))
+        plates[k] = Plate(p.color, Mask(m.x0 + i0 * m.cell, m.y0 + j0 * m.cell, m.cell, w, n, bits), p.holes + floatArrayOf(xs[h], ys[h])).also { it.visible = p.visible }
         return true
     }
 

@@ -425,7 +425,7 @@ object BoardDetector {
             val bits = BooleanArray(mw * mh)
             for (i in cells) bits[(i / w - j0) * mw + i % w - i0] = true
             val mask = Mask((panel.left + i0 * CELL).toFloat(), (panel.top + j0 * CELL).toFloat(), CELL.toFloat(), mw, mh, bits)
-            Plate(color, mask, discs.filter { !it.doubtful && mask.contains(it.x, it.y) }.map { floatArrayOf(it.x, it.y) })
+            Plate(color, mask, discs.filter { !it.doubtful && mask.contains(it.x, it.y) }.map { floatArrayOf(it.x, it.y) }).also { it.visible = g.cells.size }
         }
         val (whole, crumbs) = plates.indices.partition { groups[it].cells.size > 1.2f * rc * rc }
         return whole.map { plates[it] } to crumbs.map { plates[it] }

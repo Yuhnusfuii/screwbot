@@ -25,10 +25,12 @@ Bot Android tự chơi game gỡ ốc vít: nhìn màn hình, tính nước đi,
 
 Bot nhớ từng màn: nước nào dẫn tới thắng, nước nào dẫn tới bí. Khi bí, cứ để bot chạy và bấm **chơi lại màn**: bot tự
 nhận ra ván mới và thử cách khác. Khi đã thắng một màn, lần sau nó đi theo đúng cách đó (🧠).
-Trí nhớ được giữ khi cập nhật app; xoá ở thẻ **Kinh nghiệm**.
+Khi thua, bot còn **tự tập** (🎓): dựng lại màn vừa chơi thành mô phỏng và chơi thử tới 1 phút để tìm cách thắng, rồi mới
+cần bạn bấm chơi lại. Trí nhớ được giữ khi cập nhật app; xoá ở thẻ **Kinh nghiệm**.
 
 The bot remembers for every level which moves led to a win or a dead end. When it is stuck, leave it running and restart
 the level: it goes on by itself and tries another way. A way that has won is repeated.
+After a lost game it also practises (🎓): it rebuilds the level as a simulation and plays that for up to a minute.
 
 ## Cập nhật
 

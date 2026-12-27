@@ -15,6 +15,12 @@ class Planner(
     private val visible: Long = -1L,
     /** Experience from earlier games. */
     private val advice: Advice? = null,
+    /** Greed: how much a screw that still holds something counts, compared with a move. */
+    private val weight: Float = WEIGHT,
+    /** Mixes up equally good moves in different ways. */
+    private val rnd: kotlin.random.Random? = null,
+    /** Remembers what plates do: can be used again for the same level. */
+    val physics: Physics = Physics(level),
 ) {
     interface Advice {
         /** Extra cost of [m] when the screws are in the holes [board]; negative if it has worked. */
@@ -22,8 +28,6 @@ class Planner(
         /** Holes that turned out to be covered on this board. */
         fun shut(board: Long): Long
     }
-
-    val physics = Physics(level)
 
     class Plan(
         val moves: List<Move>,
@@ -81,34 +85,67 @@ class Planner(
             if (++polled and 15 == 0 && now() - t0 > budgetMs) break
             val snaps = if (swing && n.parent == null) snaps() else emptyList()
             for (m in moves(n.s) + snaps) {
-                if (m in banned) continue
-                val snap = swing && n.parent == null && snapHoles and bit(m.to) != 0L
-                val s = (if (snap) physics.snap(m) else physics.apply(n.s, m)) ?: continue
-                if (!seen.add(key(s))) continue
+                val x = expand(n, m, seen, swing, count + 1) ?: continue
                 count++
-                val plates = goalPlates.count { s.poses[it] != null }
-                val held = todo(s)
-                var g = n.g + 1f + cost(n.s, m) + (advice?.cost(n.s.occupied, m) ?: 0f)
-                if (s.occupied in visited) g += 4f
-                if (physics.risky(n.s, s)) g += CATCH
-                if (snap) g += SNAP
-                if (n.parent == null && visible and bit(m.to) == 0L) g += 1.5f
-                // hidden plates may get in the way of holes, so don't use up all of them
-                var trap = 0f
-                if (plates > 0) {
-                    val open = free(s)
-                    when (java.lang.Long.bitCount(open)) { 0 -> g += 2f * ROOM; 1 -> g += 0.7f * ROOM; 2 -> g += 0.2f * ROOM }
-                    // and don't rely on guesses about loose plates alone
-                    when (java.lang.Long.bitCount(physics.certain(s, open))) { 0 -> { g += RISK; trap = if (open == 0L) NO_WAY_OUT else 0.3f * NO_WAY_OUT }; 1 -> g += 0.3f * RISK }
-                }
-                val loose = goalPlates.count { physics.isLoose(s, it) }
-                queue.add(Node(s, g, g + WEIGHT * held + PER_PLATE * plates + LOOSE * loose, held, plates, n, m, count, trap))
+                queue.add(x)
             }
         }
+        return plan(if (best === root) other ?: root else best, best.held == 0 && best.plates == 0, best !== root, count, now() - t0, swing)
+    }
+
+    /** The board after [m], or null if it is impossible or known already. */
+    private fun expand(n: Node, m: Move, seen: HashSet<Long>, swing: Boolean, order: Int): Node? {
+        if (m in banned) return null
+        val snap = swing && n.parent == null && snapHoles and bit(m.to) != 0L
+        val s = (if (snap) physics.snap(m) else physics.apply(n.s, m)) ?: return null
+        if (!seen.add(key(s))) return null
+        val plates = goalPlates.count { s.poses[it] != null }
+        val held = todo(s)
+        var g = n.g + 1f + cost(n.s, m) + (advice?.cost(n.s.occupied, m) ?: 0f)
+        if (s.occupied in visited) g += 4f
+        if (physics.risky(n.s, s)) g += CATCH
+        if (snap) g += SNAP
+        if (n.parent == null && visible and bit(m.to) == 0L) g += 1.5f
+        // hidden plates may get in the way of holes, so don't use up all of them
+        var trap = 0f
+        if (plates > 0) {
+            val open = free(s)
+            when (java.lang.Long.bitCount(open)) { 0 -> g += 2f * ROOM; 1 -> g += 0.7f * ROOM; 2 -> g += 0.2f * ROOM }
+            // and don't rely on guesses about loose plates alone
+            when (java.lang.Long.bitCount(physics.certain(s, open))) { 0 -> { g += RISK; trap = if (open == 0L) NO_WAY_OUT else 0.3f * NO_WAY_OUT }; 1 -> g += 0.3f * RISK }
+        }
+        val loose = goalPlates.count { physics.isLoose(s, it) }
+        return Node(s, g, g + (rnd?.nextFloat() ?: 0f) * 0.6f + weight * held + PER_PLATE * plates + LOOSE * loose, held, plates, n, m, order, trap)
+    }
+
+    /**
+     * Looks at all boards after one move, then at those after two, … and keeps the [width] best ones each time. Finds ways
+     * through levels where [solve] gets lost in the many orders of the first moves. Null if there is none.
+     */
+    fun dive(width: Int, stop: () -> Boolean): Plan? {
+        val t0 = System.nanoTime() / 1_000_000
+        val seen = HashSet<Long>()
+        var layer = listOf(Node(physics.start, 0f, 0f, todo(physics.start), goalPlates.size, null, null, 0))
+        var count = 0
+        while (layer.isNotEmpty()) {
+            val next = ArrayList<Node>()
+            for (n in layer) for (m in moves(n.s)) {
+                if (stop()) return null
+                val x = expand(n, m, seen, false, ++count) ?: continue
+                if (x.held == 0 && x.plates == 0) return plan(x, true, true, count, System.nanoTime() / 1_000_000 - t0, false)
+                next.add(x)
+            }
+            next.sortBy { it.f }
+            layer = next.take(width)
+        }
+        return null
+    }
+
+    private fun plan(end: Node, complete: Boolean, progress: Boolean, count: Int, ms: Long, swing: Boolean): Plan {
         val moves = ArrayList<Move>(); val states = ArrayList<Physics.State>()
-        var n: Node? = if (best === root) other ?: root else best
+        var n: Node? = end
         while (n != null) { states.add(0, n.s); n.move?.let { moves.add(0, it) }; n = n.parent }
-        return Plan(moves, states, best.held == 0 && best.plates == 0, best !== root, count, now() - t0, moves.firstOrNull()?.let { swing && snapHoles and bit(it.to) != 0L } ?: false)
+        return Plan(moves, states, complete, progress, count, ms, moves.firstOrNull()?.let { swing && snapHoles and bit(it.to) != 0L } ?: false)
     }
 
     private fun better(a: Node, b: Node): Boolean {

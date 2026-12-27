@@ -28,6 +28,8 @@ class BotEngine(private val tuning: Tuning, private val ui: Ui, private val memo
     interface Tuning {
         /** Pause between tapping a screw and tapping its hole. */
         val tapGapMs: Long
+        /** How long to look for a way in a simulation after a lost game. */
+        val rehearseMs: Long get() = 0
     }
 
     interface Ui {
@@ -133,9 +135,12 @@ class BotEngine(private val tuning: Tuning, private val ui: Ui, private val memo
                 continue
             }
 
-            val seen = holes.read(d).let { if (dry > 0 && it.maybe != 0L) LevelBuilder.Seen(it.screws, it.open or it.maybe) else it } // nothing to lose
+            val seen = trust(holes.read(d))
             if (steps.isNotEmpty() && (last == null && seen.screws == startScrews || bitCount(seen.screws and board.inv()) > 2 && bitCount(seen.screws and expected.inv()) > 2)) {
+                val lost = !finishing
                 restarted()
+                // the clock only starts with the first move
+                if (lost && !single) { rehearse(dev); plan = null; continue }
                 if (!full) continue
             }
             if (last != null && !worked(dev, d, seen)) continue
@@ -321,6 +326,7 @@ class BotEngine(private val tuning: Tuning, private val ui: Ui, private val memo
             if (l.known(b, left, visited) == null) return false
             // plates swing a little differently every time: give them a moment
             if (++knownBlocked < 8) { waitsForKnown = true; return false }
+            l.known(b, left, visited)?.let { l.covered(b, it.first.to) }
             ui.trace("the known way is blocked"); lostWay.add(seen.screws); knownBlocked = 0
             return false
         }
@@ -344,6 +350,12 @@ class BotEngine(private val tuning: Tuning, private val ui: Ui, private val memo
 
     /** Plates of [d], without fragments. */
     private fun count(d: DetectedBoard) = d.plates.count { it.cells * it.mask.cell * it.mask.cell > 8 * d.r * d.r }
+
+    /** Holes that look as if a plate covers them a little are tried, too, unless the game has just refused them. */
+    private fun trust(s: LevelBuilder.Seen): LevelBuilder.Seen {
+        val no = if (dry > 0) 0L else refused.filterValues { done - it < REFUSED_MOVES }.keys.fold(0L) { m, h -> m or bit(h) }
+        return if (s.maybe == 0L) s else LevelBuilder.Seen(s.screws, s.open or (s.maybe and no.inv()))
+    }
 
     private fun bitCount(m: Long) = java.lang.Long.bitCount(m)
 
@@ -420,7 +432,7 @@ class BotEngine(private val tuning: Tuning, private val ui: Ui, private val memo
 
     /** Everything that is only about the current game. */
     private fun forget() {
-        steps.clear(); missing = emptyList(); repairs = 0; fresh = 0; finishing = false; lostWay.clear(); knownBlocked = 0; waitsForKnown = false
+        moved = 0L; steps.clear(); missing = emptyList(); repairs = 0; fresh = 0; finishing = false; lostWay.clear(); knownBlocked = 0; waitsForKnown = false
         last = null; odd = 0; dry = 0; before = null; away = false; plan = null; done = 0; fewest = Int.MAX_VALUE; fewestAt = 0
         visited.clear(); banned.clear(); mistrusted.clear(); refused.clear()
     }
@@ -428,7 +440,9 @@ class BotEngine(private val tuning: Tuning, private val ui: Ui, private val memo
     /** Nothing works any more: waits until the user starts the level again (true) or gives up. */
     private suspend fun stuck(dev: Device): Boolean {
         over(false)
-        ui.status("🧩 Bí nước (ván ${known?.games ?: 1}) – bấm chơi lại màn, bot tự chạy tiếp cách khác / Stuck – restart the level, the bot goes on by itself")
+        val way = rehearse(dev)
+        ui.status(if (way != null) "🎓 Tập xong, có cách thắng ${(way.share * 100).toInt()}% ván thử – bấm chơi lại màn / Found a way – restart the level"
+            else "🧩 Bí nước (ván ${known?.games ?: 1}) – bấm chơi lại màn, bot tự chạy tiếp cách khác / Stuck – restart the level, the bot goes on by itself")
         val since = dev.now()
         while (dev.now() - since < IDLE_LIMIT_MS) {
             dev.pause(WAIT_MS)
@@ -440,6 +454,30 @@ class BotEngine(private val tuning: Tuning, private val ui: Ui, private val memo
         }
         return false
     }
+
+    /** Plays the level in a simulation until a way is found that wins there, to be tried in the next game. */
+    private suspend fun rehearse(dev: Device): Rehearsal.Way? {
+        val l = known ?: return null; val p = holes.panel ?: return null
+        if (tuning.rehearseMs <= 0 || l.blueprint.size == 0) return null
+        // a way that has really won is better than any simulation
+        if (l.known(l.start, Int.MAX_VALUE, emptyMap())?.second?.dream == false) return null
+        // the simulation isn't the game: after a way from there has failed, play one game without it
+        if (l.disappointed) { l.disappointed = false; return null }
+        val r = Rehearsal(FloatArray(holes.holeCount) { holes.x(it) - p.left }, FloatArray(holes.holeCount) { holes.y(it) - p.top }, l.blueprint.r, l.start, l.blueprint.plates(), l)
+        val t0 = System.nanoTime() / 1_000_000; var shown = -1L
+        val way = r.run(tuning.rehearseMs, (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4)) {
+            val s = (System.nanoTime() / 1_000_000 - t0) / 1000
+            if (s != shown) { shown = s; ui.status("🎓 Đang tập thử trong mô phỏng: ${r.games} ván, ${s}s / Practising in a simulation: ${r.games} games") }
+            dev.pause(50)
+        }
+        ui.trace("rehearsal: ${l.blueprint.size} plates, ${r.plans} plans, ${r.games} games, ${System.nanoTime() / 1_000_000 - t0} ms, ${way?.steps?.size} moves, won ${way?.share}")
+        if (way == null) return null
+        l.rehearsed(way.steps); memory.save()
+        return way
+    }
+
+    /** Holes of the beginning whose screws have been moved in this game. */
+    private var moved = 0L
 
     /** Where the screws were when the bot looked last. */
     private var board = 0L
@@ -457,10 +495,15 @@ class BotEngine(private val tuning: Tuning, private val ui: Ui, private val memo
     private fun plan(d: DetectedBoard, seen: LevelBuilder.Seen) {
         val level = holes.level(d, seen, mistrusted.filterValues { done - it < MISTRUST_MOVES }.keys.fold(0L) { m, h -> m or bit(h) }, before,
             refused.filterValues { done - it < REFUSED_MOVES }.keys.fold(0L) { m, h -> m or bit(h) })
+        moved = steps.fold(moved or (startScrews and seen.screws.inv())) { m, s -> m or bit(s.move.from) }
+        holes.panel?.let { known?.blueprint?.add(level, it.left, it.top, moved) }
         val pl = Planner(level, visited.keys, banned.filterValues { done - it < BAN_MOVES }.keys, seen.open and level.closed.inv(), known)
         planner = pl
         // the clock of a level starts with the first move, so there is time to think before it
-        plan = pl.solve(if (seen.screws == startScrews && steps.isEmpty()) FIRST_BUDGET_MS else PLAN_BUDGET_MS)
+        val first = seen.screws == startScrews && steps.isEmpty()
+        val p = pl.solve(if (first) FIRST_BUDGET_MS else PLAN_BUDGET_MS)
+        val end = System.nanoTime() / 1_000_000 + if (first) FIRST_DIVE_MS else DIVE_MS
+        plan = if (p.complete || p.snap) p else pl.dive(DIVE_WIDTH) { System.nanoTime() / 1_000_000 > end } ?: p
         step = 0; planned = true
         ui.trace("plan${if (plan!!.snap) " in the swing" else ""} ${plan!!.moves.size} complete=${plan!!.complete} progress=${plan!!.progress} ${plan!!.explored} nodes ${plan!!.timeMs}ms plates ${d.plates.map { BoardDetector.colorName(it.color) }}")
         visit(seen.screws); planLeft = left
@@ -497,8 +540,12 @@ class BotEngine(private val tuning: Tuning, private val ui: Ui, private val memo
         private const val MOVE_GAP_MS = 130L
         /** A screw flies for ~170 ms. */
         private const val SETTLE_MS = 260L
-        private const val PLAN_BUDGET_MS = 1_200L
-        private const val FIRST_BUDGET_MS = 5_000L
+        private const val PLAN_BUDGET_MS = 600L
+        private const val FIRST_BUDGET_MS = 1_500L
+        /** The same for [Planner.dive], when that has found nothing complete. */
+        private const val DIVE_MS = 1_200L
+        private const val FIRST_DIVE_MS = 8_000L
+        private const val DIVE_WIDTH = 40
         private const val MAX_BATCH = 4
         private const val BAN_MOVES = 8
         private const val MISTRUST_MOVES = 4

@@ -12,6 +12,9 @@ class BotSettings(context: Context) : BotEngine.Tuning {
         get() = prefs.getLong(KEY_GAP, BotEngine.DEFAULT_TAP_GAP_MS)
         set(v) = prefs.edit().putLong(KEY_GAP, v).apply()
 
+    /** Phones are slower than the computer this was measured on. The clock of a level only starts with the first move. */
+    override val rehearseMs get() = 60_000L
+
     /** Draws what was detected over the game. Costs time: it has to be hidden for every screenshot. */
     var debugOverlay: Boolean
         get() = prefs.getBoolean(KEY_DEBUG, false)

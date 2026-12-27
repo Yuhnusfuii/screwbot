@@ -29,7 +29,8 @@ class Memory(private val store: Store? = null) {
         /** A move on a certain board. */
         class Edge(var won: Float = 0f, var lost: Float = 0f, /** The next move was tapped without looking in between. */ var joined: Boolean = false,
             /** Time since the move before when it was won, in ms: plates that swing need the same rhythm. */ var gap: Int = 0,
-            /** Plates that were left when it was won. */ val left: MutableSet<Int> = TreeSet()) {
+            /** Plates that were left when it was won. */ val left: MutableSet<Int> = TreeSet(),
+            /** Only won in the simulation so far. */ var dream: Boolean = false) {
             val score get() = (won + 0.5f) / (won + lost + 1f)
         }
 
@@ -65,17 +66,34 @@ class Memory(private val store: Store? = null) {
          * It must not lead back to a board [seen] in this game (with the plates left then) unless a plate has gone since.
          */
         fun known(board: Long, left: Int, seen: Map<Long, Int>): Pair<Move, Edge>? =
-            edges[board]?.entries?.filter { it.value.won > 0f && it.value.score >= TRUST && (seen[Step(board, it.key, false).after] ?: Int.MAX_VALUE) > left }
-                ?.minWithOrNull(compareBy({ e -> e.value.left.minOfOrNull { Math.abs(it - left) } ?: UNKNOWN }, { -it.value.score }))?.let { it.key to it.value }
+            edges[board]?.entries?.filter { it.value.won > 0f && (it.value.dream || it.value.score >= TRUST) && (seen[Step(board, it.key, false).after] ?: Int.MAX_VALUE) > left }
+                ?.minWithOrNull(compareBy({ e -> e.value.left.minOfOrNull { Math.abs(it - left) } ?: UNKNOWN }, { it.value.dream }, { -it.value.score }))?.let { it.key to it.value }
+
+        /** Everything seen of the beginning of this level since the app was started. */
+        val blueprint = Blueprint()
+
+        /** The last way from the simulation has failed in the game: next time without one. */
+        var disappointed = false
+
+        private fun forgetDream() { for (e in edges.values.flatMap { it.values }) if (e.dream) { e.won = 0f; e.dream = false; e.left.clear() } }
+
+        /** A way that wins in the simulation: worth trying next, instead of the one that was found there before. */
+        fun rehearsed(steps: List<Step>) {
+            forgetDream()
+            for (s in steps) edge(s.board, s.move).let { e ->
+                if (e.won == 0f) { e.won = 1f; e.dream = true; e.gap = s.gap; e.joined = false }
+                e.left.add(s.left)
+            }
+        }
 
         /** The end of a game. Moves made shortly before a dead end are the most likely reason for it. */
         fun learn(steps: List<Step>, win: Boolean) {
             games++
-            if (win) wins++
+            if (win) wins++ else if (steps.any { edges[it.board]?.get(it.move)?.dream == true }) { forgetDream(); disappointed = true }
             val way = withoutDetours(steps)
             for ((k, s) in way.withIndex()) {
                 val e = edge(s.board, s.move)
-                if (win) { e.won += 1f; e.left.add(s.left); e.joined = s.joined && k + 1 < way.size && way[k + 1].board == s.after; e.gap = if (e.won > 1f) minOf(e.gap, s.gap) else s.gap } else e.lost += Math.pow(DECAY, (way.size - 1 - k).toDouble()).toFloat()
+                if (win) { e.dream = false; e.won += 1f; e.left.add(s.left); e.joined = s.joined && k + 1 < way.size && way[k + 1].board == s.after; e.gap = if (e.won > 1f) minOf(e.gap, s.gap) else s.gap } else e.lost += Math.pow(DECAY, (way.size - 1 - k).toDouble()).toFloat()
             }
         }
 
@@ -120,7 +138,7 @@ class Memory(private val store: Store? = null) {
             if (l.games == 0) continue
             append("level ${l.width} ${l.height} ${l.start} ${l.games} ${l.wins} ${l.colors.joinToString(",").ifEmpty { "-" }}\n")
             append("holes ${l.xs.indices.joinToString(" ") { "${l.xs[it]},${l.ys[it]}" }}\n")
-            for ((b, m) in l.edges) for ((k, e) in m) append("move $b ${k.from} ${k.to} ${e.won} ${e.lost} ${if (e.joined) 1 else 0} ${e.gap} ${e.left.joinToString(",").ifEmpty { "-" }}\n")
+            for ((b, m) in l.edges) for ((k, e) in m) append("move $b ${k.from} ${k.to} ${e.won} ${e.lost} ${if (e.joined) 1 else 0} ${e.gap} ${e.left.joinToString(",").ifEmpty { "-" }}${if (e.dream) " dream" else ""}\n")
             for ((b, c) in l.shut) if (c.any { it > 0 }) append("shut $b ${c.indices.filter { c[it] > 0 }.joinToString(" ") { "$it:${c[it]}" }}\n")
         }
     }
@@ -135,7 +153,7 @@ class Memory(private val store: Store? = null) {
                 "level" -> levels.add(Level(f[1].toInt(), f[2].toInt(), f[3].toLong(), if (f[6] == "-") emptySet() else f[6].split(',').map { it.toInt() }.toSet()).also { it.games = f[4].toInt(); it.wins = f[5].toInt() })
                 "holes" -> for (h in f.drop(1)) { val (x, y) = h.split(','); l!!.xs.add(x.toFloat()); l.ys.add(y.toFloat()) }
                 "move" -> l!!.edges.getOrPut(f[1].toLong()) { HashMap() }[Move(f[2].toInt(), f[3].toInt())] = Level.Edge(f[4].toFloat(), f[5].toFloat(), f[6] == "1", f[7].toInt(),
-                    f.getOrNull(8)?.takeIf { it != "-" }?.split(',')?.mapTo(TreeSet()) { it.toInt() } ?: TreeSet())
+                    f.getOrNull(8)?.takeIf { it != "-" }?.split(',')?.mapTo(TreeSet()) { it.toInt() } ?: TreeSet(), f.getOrNull(9) == "dream")
                 "shut" -> { val c = IntArray(64); for (h in f.drop(2)) { val (i, n) = h.split(':'); c[i.toInt()] = n.toInt() }; l!!.shut[f[1].toLong()] = c }
             }
         }

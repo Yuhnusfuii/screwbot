@@ -9,8 +9,9 @@ import kotlinx.coroutines.runBlocking
 class Player(var game: SimGame, private val limitMs: Long = 60_000) : BotEngine.Ui, BotEngine.Tuning {
     class Over : RuntimeException()
     override val tapGapMs = BotEngine.DEFAULT_TAP_GAP_MS
+    override var rehearseMs = 0L
     val log = ArrayList<String>()
-    override fun status(text: String) { log.add("${game.now()} $text"); if (text.startsWith("🧩")) throw Over() }
+    override fun status(text: String) { log.add("${game.now()} $text"); if (text.startsWith("🧩") || text.startsWith("🎓 Tập xong")) throw Over() }
     override fun trace(text: String) { log.add("${game.now()}    $text") }
     override fun board(board: DetectedBoard?, holes: LevelBuilder?, next: Move?) = Unit
     /** Pictures of the empty board that the engine gets to see. */

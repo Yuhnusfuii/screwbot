@@ -17,8 +17,8 @@ export JAVA_HOME="C:\Program Files\Android\openjdk\jdk-21.0.8"
 
 | Path | Role |
 |---|---|
-| `core/` (plain JVM, no Android) | `vision/BoardDetector` screenshot → screws, holes, plates; `vision/LevelBuilder` remembers holes of a level; `solver/Physics` what plates do; `solver/Planner` search; `bot/BotEngine` main loop; `bot/Memory` what was learned per level |
-| `core/src/test` | `SimGame` = drawn game with a virtual clock, `World` = its physics (momentum, jams; on purpose not the solver's); `RandomLevels`; `Sweep` / `Trace` / `Training` (mains, not tests) compare settings / draw a game step by step / play levels again and again (does it learn?); `resources/frames`: `f*` level 13 played by hand, `g*` level 15 played by the bot, `t*` a tree of discs where 1.2.0 got stuck (`SimGame.tree`). One game says little: compare versions on `SimGame.variant`s that were not used for choosing settings |
+| `core/` (plain JVM, no Android) | `vision/BoardDetector` screenshot → screws, holes, plates; `vision/LevelBuilder` remembers holes of a level; `solver/Physics` what plates do; `solver/Planner` search; `bot/BotEngine` main loop; `bot/Memory` what was learned per level; `bot/Rehearsal` practises a lost level in `bot/World` (the simulated physics, also used by the tests) |
+| `core/src/test` | `SimGame` = drawn game with a virtual clock, `RandomLevels`; `Sweep` / `Trace` / `Training` (mains, not tests) compare settings / draw a game step by step / play levels again and again (does it learn?); `resources/frames`: `f*` level 13 played by hand, `g*` level 15 played by the bot, `t*` a tree of discs where 1.2.0 got stuck (`SimGame.tree`), `u*` level 32 that 1.3.0 lost 20 times (`SimGame.level32` is like it). One game says little: compare versions on `SimGame.variant`s that were not used for choosing settings |
 | `app/` | `service/` (accessibility, overlay), `MainActivity`, `Experience` (keeps the memory in `filesDir/memory.txt`), `update/AppUpdater`, `Images` (debug drawing, reports) |
 
 ## Game rules (from three videos, everything else is an assumption)
@@ -50,6 +50,13 @@ export JAVA_HOME="C:\Program Files\Android\openjdk\jdk-21.0.8"
   last ones before a dead end); the planner pays for blamed moves, and a way that has won is repeated without planning
   (`BotEngine.follow`), in the same rhythm (`Edge.gap`: plates still swing; without it wins are not repeatable). Levels are recognized by size, colors and screws. Holes must keep their numbers, so what is learned
   goes with the hole list of the level. Check changes with `Training`: later attempts must be won more often than the first.
+- **Practising** (`Rehearsal`): after a lost game the start of the level is put together from all pictures (`Blueprint`: a plate
+  counts as long as its screws haven't been moved), then plan, play it 8 times with random differences, note failures, plan
+  again. The best way is stored as `Edge.dream` and followed next time; a way that really won is never replaced by it. If it fails
+  in the game it is dropped and the next game is played without one. Measured: `dive` brought most of the gain, practising little.
+- **`Planner.dive`** (layer by layer, best N boards kept) solves levels with many screws where `solve` gets lost. The bot
+  uses it whenever `solve` finds nothing complete.
+- Holes that look covered by a sliver (`maybe`) are tried once: more than half of the "blocked" ones were free.
 - Never learn from a guess: only moves seen to have worked are recorded, and a dialog over the board is not a win.
 - Everything about one game is cleared in `BotEngine.forget`; leftovers (`visited`!) keep the next game off the proven way.
 - When stuck, the bot learns, then waits until the user restarts the level and goes on by itself. Never shuffle screws forever.

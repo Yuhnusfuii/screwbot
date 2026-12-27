@@ -250,6 +250,21 @@ class SimGame(
             ), out, loseTap, layers = listOf(0, 6, 3, 1, 5, 2, 4, 7), noise = noise)
         }
 
+        /** Like level 32, which version 1.3 lost 20 times: many screws, plates with up to five of them, the lowest ones partly guessed. */
+        fun level32(out: Int = 576, loseTap: Int = 0, noise: Int = 0): SimGame {
+            val h = listOf(228 to 450, 386 to 450, 153 to 521, 386 to 521, 153 to 665, 312 to 735, 386 to 593, 153 to 450, 312 to 521, 228 to 521, 228 to 735, 153 to 735, 386 to 735, 153 to 593,
+                228 to 665, 312 to 450, 312 to 665, 386 to 665, 197 to 330, 295 to 330, 342 to 330, 244 to 330).map { floatArrayOf(it.first * 576f / 540, it.second * 576f / 540) }
+            fun bar(c: Int, a: Int, b: Int, vararg mid: Int) = (h[b][0] - h[a][0]).let { dx -> (h[b][1] - h[a][1]).let { dy ->
+                Bar(c, (h[a][0] + h[b][0]) / 2, (h[a][1] + h[b][1]) / 2, hypot(dx, dy) + (if (c == 3) 130 else 84), 46f, atan2(dy, dx), listOf(a, b) + mid.toList()) } }
+            val arch = Area(Ellipse2D.Float(-81f, -81f, 162f, 162f)).also { it.subtract(Area(Ellipse2D.Float(-35f, -35f, 70f, 70f))); it.subtract(Area(java.awt.geom.Rectangle2D.Float(-90f, 5f, 180f, 90f)))
+                it.add(Area(RoundRectangle2D.Float(-81f, -10f, 46f, 72f, 20f, 20f))); it.add(Area(RoundRectangle2D.Float(35f, -10f, 46f, 72f, 20f, 20f))) }
+            return SimGame(h, (0..17).toList(), listOf(
+                bar(2, 13, 15, 9), bar(2, 10, 6, 16), bar(0, 2, 3, 9, 8), bar(0, 4, 17, 14, 16), bar(6, 7, 1, 0, 15), bar(3, 7, 11, 2, 13, 4), bar(3, 1, 12, 3, 6, 17),
+                Bar(3, (h[14][0] + h[16][0]) / 2, h[14][1] - 36, 0f, 0f, 0f, listOf(14, 16), arch),
+                bar(5, 5, 17), bar(5, 4, 11), bar(5, 0, 9), bar(5, 8, 6), bar(5, 3, 15), bar(5, 10, 14), bar(1, 13, 6), bar(1, 11, 12, 5, 10),
+            ), out, loseTap, layers = listOf(2, 0, 6, 3, 5, 1, 4, 7), noise = noise)
+        }
+
         /** Level 15, from a video of the bot playing it. */
         fun level15(out: Int = 576, loseTap: Int = 0, noise: Int = 0): SimGame {
             val h = listOf(185 to 462, 161 to 734, 379 to 735, 355 to 463, 270 to 463, 313 to 549, 226 to 549, 401 to 594, 139 to 594, 226 to 637, 313 to 637, 237 to 353, 303 to 353)

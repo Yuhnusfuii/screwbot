@@ -13,11 +13,15 @@ import kotlin.math.sin
  *  - it is stopped by screws that don't go through it and by other plates of its color (= its layer)
  *  - plates of other colors pass over/under it
  */
-class Physics(private val level: Level) {
+class Physics(private val level: Level,
+    /** Says where a plate comes to rest that nothing holds, or null if it falls out of the board; otherwise it is estimated. */
+    private val faller: ((p: Int, from: Pose, occupied: Long, poses: Array<Pose?>) -> Pose?)? = null) {
     private val r = level.r
     private val all = if (level.holeCount >= 64) -1L else (1L shl level.holeCount) - 1
     private val rim = FloatArray(16) { k -> val a = (k / 2) * PI.toFloat() / 4; if (k % 2 == 0) cos(a) else sin(a) }
 
+    /** Number of remembered movements. */
+    val memorySize get() = swings.size + places.size + falls.size
     private val swings = HashMap<Long, Pose>()
     private val places = HashMap<Long, Pose>()
     private val falls = HashMap<Long, Pose?>()
@@ -243,7 +247,7 @@ class Physics(private val level: Level) {
     private fun fall(p: Int, from: Pose, occ: Long, poses: Array<Pose?>): Pose? {
         val key = situation(p * 64L + 77_777L, p, from, occ, poses)
         if (falls.containsKey(key)) return falls[key]
-        val to = drop(p, from, occ, poses)
+        val to = if (faller != null) faller.invoke(p, from, occ, poses) else drop(p, from, occ, poses)
         return (if (to == null) null else if (!far(p, from, to) && abs(from.a - to.a) < 0.05f) from else shared(p, to)).also { falls[key] = it }
     }
 

@@ -52,6 +52,8 @@ class Field(m: Mask) {
 class Plate(val color: Int, val mask: Mask, holes: List<FloatArray> = emptyList()) {
     /** Holes in the plate (x, y), known because a screw went through them or the board's hole was visible. */
     val holes = holes.toMutableList()
+    /** Cells that were really visible, not guessed. */
+    var visible = 0
 
     val comX: Float
     val comY: Float

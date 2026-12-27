@@ -9,10 +9,19 @@ import kotlin.math.hypot
 import kotlin.math.sin
 
 /**
+ * The game's physics as far as it is known, for the simulated game of the tests and for [Rehearsal].
+ *
  * Plates as rigid bodies with momentum (position based dynamics): they swing past their resting place, bump into
  * screws and plates of their color, slide off or get stuck. On purpose not the same as what the bot assumes.
  */
-class World(private val xs: FloatArray, private val ys: FloatArray, private val r: Float, private val plates: List<Plate>, private val through: List<List<Int>>, private val screws: Collection<Int>, private val rnd: kotlin.random.Random? = null) {
+class World(private val xs: FloatArray, private val ys: FloatArray, private val r: Float, private val plates: List<Plate>, private val through: List<List<Int>>, private val screws: Collection<Int>, private val rnd: kotlin.random.Random? = null,
+    /** Distance at which screws hold up plates, in screw radii. */ private val contact: Float = 0.8f, private val damping: Float = DAMPING,
+    /** Only the resting places matter: coarse steps and thick air. */ private val quick: Boolean = false,
+    /** A plate that comes closer to the middle of a hole than this closes it, in screw radii. */ private val hole: Float = 0.85f) {
+    private val dt = if (quick) 2 * DT else DT
+    private val rounds = if (quick) 3 else 5
+    private val calm = if (quick) 12 else 90
+
     inner class Body(val k: Int) {
         val plate = plates[k]
         var x = plate.comX; var y = plate.comY; var a = 0f
@@ -20,8 +29,21 @@ class World(private val xs: FloatArray, private val ys: FloatArray, private val 
         var px = 0f; var py = 0f; var pa = 0f
         var alive = true
         val pins = through[k].filter { it in screws }.toMutableSet()
-        val fixed get() = pins.size > 1
-        val pose get() = Pose(a, x - (cos(a) * plate.comX - sin(a) * plate.comY), y - (sin(a) * plate.comX + cos(a) * plate.comY))
+        /** Lies still although too few screws are known that hold it, until one of them is taken away. */
+        var asleep = false
+        val fixed get() = pins.size > 1 || asleep
+        private var at = Pose(0f, 0f, 0f); private var atX = x; private var atY = y; private var atA = a
+        val pose: Pose get() {
+            if (x != atX || y != atY || a != atA) {
+                atX = x; atY = y; atA = a
+                val c = cos(a); val s = sin(a)
+                at = Pose(a, x - (c * plate.comX - s * plate.comY), y - (s * plate.comX + c * plate.comY))
+            }
+            return at
+        }
+        /** Screws and plates of the same color it may touch in this step. */
+        val near = IntArray(64); var nears = 0
+        val others = ArrayList<Body>()
         fun mobility(rx: Float, ry: Float, nx: Float, ny: Float): Float { if (fixed) return 0f; val arm = rx * ny - ry * nx; return (1f + arm * arm / plate.gyration) / plate.cells }
         fun push(rx: Float, ry: Float, nx: Float, ny: Float, l: Float) { if (fixed) return; val i = l / plate.cells; x += nx * i; y += ny * i; a += (rx * ny - ry * nx) * i / plate.gyration }
     }
@@ -36,34 +58,65 @@ class World(private val xs: FloatArray, private val ys: FloatArray, private val 
     /** Is a hole of plate [k] in line with hole [h] of the board? */
     fun inLine(k: Int, h: Int, off: Float = 0.35f) = bodies[k].pose.let { p -> through[k].any { hypot(p.x(xs[it], ys[it]) - xs[h], p.y(xs[it], ys[it]) - ys[h]) < off * r } }
 
+    fun copy(rnd: kotlin.random.Random? = this.rnd) = World(xs, ys, r, plates, through, occupied, rnd, contact, damping, quick, hole).also { w ->
+        w.rest = rest; w.left = left
+        for ((a, b) in bodies.zip(w.bodies)) {
+            b.x = a.x; b.y = a.y; b.a = a.a; b.vx = a.vx; b.vy = a.vy; b.w = a.w; b.alive = a.alive; b.asleep = a.asleep
+            b.pins.clear(); b.pins.addAll(a.pins)
+        }
+    }
+
+    /** Puts plate [k] somewhere else, not held by any screw. It stays there if it is [fixed]. */
+    fun put(k: Int, p: Pose, fixed: Boolean) = bodies[k].let { b ->
+        b.x = p.x(b.plate.comX, b.plate.comY); b.y = p.y(b.plate.comX, b.plate.comY); b.a = p.a; b.pins.clear(); b.asleep = fixed
+    }
+
+    /** Can a screw be put into hole [h]? */
+    fun free(h: Int) = h !in occupied && bodies.none { b ->
+        b.alive && hypot(b.x - xs[h], b.y - ys[h]) < b.plate.radius + r && b.pose.let { b.plate.field.at(it.invX(xs[h], ys[h]), it.invY(xs[h], ys[h])) } > -hole * r && !inLine(b.k, h, 0.2f)
+    }
+
+    /** Lets time pass until nothing moves any more, at most [ms]. Returns how long that took. */
+    fun settle(ms: Long): Long { var t = 0L; while (t < ms && rest < calm) { advance(50); t += 50 }; return t }
+
     fun move(from: Int, to: Int) {
         occupied.remove(from); occupied.add(to); rest = 0
-        for (b in bodies) if (b.alive) { b.pins.remove(from); if (inLine(b.k, to)) b.pins.add(to) }
+        for (b in bodies) if (b.alive) { if (b.pins.remove(from)) b.asleep = false; if (inLine(b.k, to)) b.pins.add(to) }
         // nothing in a game is balanced perfectly
         for (b in bodies) if (b.alive && !b.fixed) b.w += rnd?.let { it.nextFloat() * 0.3f - 0.15f } ?: if ((from + to + b.k) % 2 == 0) 0.05f else -0.05f
     }
 
     fun advance(ms: Long) {
         left += ms / 1000f
-        while (left >= DT) { left -= DT; if (rest < 90) step() }
+        while (left >= dt) { left -= dt; if (rest < calm) step() }
     }
 
     private fun step() {
         var fastest = 0f
         val live = bodies.filter { it.alive }
+        if (live.all { it.fixed }) { rest = calm; return }
         for (b in live) {
             b.px = b.x; b.py = b.y; b.pa = b.a
             if (b.fixed) { b.vx = 0f; b.vy = 0f; b.w = 0f; continue }
-            b.vy += GRAVITY * DT
-            val damp = 1f - DAMPING * DT
+            b.vy += GRAVITY * dt
+            val damp = 1f - damping * dt
             b.vx *= damp; b.vy *= damp; b.w *= damp
-            b.x += b.vx * DT; b.y += b.vy * DT; b.a += b.w * DT
+            b.x += b.vx * dt; b.y += b.vy * dt; b.a += b.w * dt
         }
-        for (round in 0 until 5) for (i in live.indices) {
+        for (i in live.indices) {
             val b = live[i]
-            for (j in i + 1 until live.size) if (live[j].plate.color == b.plate.color && !(b.fixed && live[j].fixed)) touch(b, live[j])
+            b.others.clear(); b.nears = 0
+            // nothing gets more than a few pixels further while the contacts are solved
+            for (j in i + 1 until live.size) { val o = live[j]; if (o.plate.color == b.plate.color && !(b.fixed && o.fixed) && hypot(o.x - b.x, o.y - b.y) < o.plate.radius + b.plate.radius + 8f) b.others.add(o) }
             if (b.fixed) continue
-            for (h in occupied) if (h !in b.pins && Level.hypot(xs[h] - b.x, ys[h] - b.y) < b.plate.radius + r) screw(b, h)
+            val p = b.pose
+            for (h in occupied) if (h !in b.pins && Level.hypot(xs[h] - b.x, ys[h] - b.y) < b.plate.radius + r + 8f && b.plate.field.at(p.invX(xs[h], ys[h]), p.invY(xs[h], ys[h])) > -r - 12f) b.near[b.nears++] = h
+        }
+        for (round in 0 until rounds) for (i in live.indices) {
+            val b = live[i]
+            for (o in b.others) touch(b, o)
+            if (b.fixed) continue
+            for (n in 0 until b.nears) screw(b, b.near[n])
             for (h in b.pins) {
                 val hole = through[b.k].minByOrNull { val p = b.pose; hypot(p.x(xs[it], ys[it]) - xs[h], p.y(xs[it], ys[it]) - ys[h]) }!!
                 val p = b.pose; val hx = p.x(xs[hole], ys[hole]); val hy = p.y(xs[hole], ys[hole])
@@ -72,7 +125,7 @@ class World(private val xs: FloatArray, private val ys: FloatArray, private val 
             }
         }
         for (b in live) if (!b.fixed) {
-            b.vx = (b.x - b.px) / DT; b.vy = (b.y - b.py) / DT; b.w = (b.a - b.pa) / DT
+            b.vx = (b.x - b.px) / dt; b.vy = (b.y - b.py) / dt; b.w = (b.a - b.pa) / dt
             fastest = maxOf(fastest, abs(b.vx) + abs(b.vy) + abs(b.w) * b.plate.radius)
             if (b.y > 1500f) b.alive = false
         }
@@ -82,7 +135,7 @@ class World(private val xs: FloatArray, private val ys: FloatArray, private val 
     private fun screw(b: Body, h: Int) {
         val p = b.pose; val f = b.plate.field
         val u = p.invX(xs[h], ys[h]); val v = p.invY(xs[h], ys[h])
-        val depth = f.at(u, v) + 0.8f * r
+        val depth = f.at(u, v) + contact * r
         if (depth <= 0f) return
         val gx = f.at(u + 1.5f, v) - f.at(u - 1.5f, v); val gy = f.at(u, v + 1.5f) - f.at(u, v - 1.5f)
         val n = maxOf(hypot(gx, gy), 1e-4f)
@@ -133,6 +186,6 @@ class World(private val xs: FloatArray, private val ys: FloatArray, private val 
     companion object {
         private const val DT = 1 / 240f
         private const val GRAVITY = 1800f
-        private const val DAMPING = 1.1f
+        const val DAMPING = 1.1f
     }
 }
